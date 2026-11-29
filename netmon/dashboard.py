@@ -89,6 +89,14 @@ def _response_hardening(resp):
     return resp
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# Plain-English severity words (council review 2026-11-29, UX C1): the
+# dashboard speaks one vocabulary everywhere -- badges, the Urgency
+# filter, device/IP/case history lists, sevBadge, and the pcap results
+# page all render through this map. Mirrors app.py SEV_WORDS; keep the
+# two in step. Unknown severities fall back to the raw word.
+SEV_WORDS = {"Critical": "Act now", "High": "Needs attention",
+             "Medium": "Worth a look", "Low": "Heads up"}
+
 # Dashboard sign-in: owner vs viewer roles (Phase 3.5 batch 16).
 #
 # Two shared secrets, no user database -- right-sized for a home/small-biz
@@ -704,9 +712,9 @@ it in plain English. It never reads <i>what</i> you send or receive -- only
 <option value="acknowledged">Acknowledged</option>
 <option value="dismissed">Dismissed</option></select>
 Urgency: <select id="alertsevfilter" onchange="refresh()">
-<option value="all" selected>All</option><option value="Critical">Critical</option>
-<option value="High">High</option><option value="Medium">Medium</option>
-<option value="Low">Low</option></select></p>
+<option value="all" selected>All</option><option value="Critical">Act now</option>
+<option value="High">Needs attention</option><option value="Medium">Worth a look</option>
+<option value="Low">Heads up</option></select></p>
 <div id="alertslist"><p class="note">Loading...</p></div>
 </section>
 
@@ -932,6 +940,10 @@ function kindLabel(k){
 }
 function canWrite(){ return ORION_ROLE === "owner"; }
 const SEV_WORDS = {Critical:"Act now", High:"Needs attention", Medium:"Worth a look", Low:"Heads up"};
+// C1: every user-facing severity display goes through SEV_WORDS so the
+// words a user reads match the words the filter offers. Unknown
+// severities fall back to the raw word.
+function sevWords(sev){ return SEV_WORDS[sev] || sev; }
 function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
 // Live traffic graph: MB and packets per 5s tick from cumulative counters, last ~6 min.
 let TR_HIST = [];
@@ -1288,7 +1300,7 @@ async function showDeviceDetails(mac){
     }
     if (d.alerts && d.alerts.length) {
       html += `<p><b>Alert history (${d.alerts.length}):</b></p>` +
-        d.alerts.map(a=>`<div class="alert ${esc(a.severity)}"><b>[${esc(a.severity)}]</b> ${esc(a.title)} <span class="note">${esc(a.ts)} &middot; ${kindLabel(esc(a.kind))}</span></div>`).join("");
+        d.alerts.map(a=>`<div class="alert ${esc(a.severity)}"><b>[${esc(sevWords(a.severity))}]</b> ${esc(a.title)} <span class="note">${esc(a.ts)} &middot; ${kindLabel(esc(a.kind))}</span></div>`).join("");
     } else {
       html += `<p class="note">No alerts ever involved this device. A quiet device is a good sign -- nothing suspicious recorded.</p>`;
     }
@@ -1398,7 +1410,7 @@ async function intelLookup(){
     html += `<p><b>Here is what to do:</b> ${esc(copy.todo)}</p>`;
     if (d.alerts && d.alerts.length) {
       html += `<p><b>Alerts involving it (${d.alerts.length}):</b></p>` +
-        d.alerts.map(a=>`<div class="alert ${esc(a.severity)}"><b>[${esc(a.severity)}]</b> ${esc(a.title)} <span class="note">${esc(a.ts)} &middot; ${kindLabel(esc(a.kind))}</span></div>`).join("");
+        d.alerts.map(a=>`<div class="alert ${esc(a.severity)}"><b>[${esc(sevWords(a.severity))}]</b> ${esc(a.title)} <span class="note">${esc(a.ts)} &middot; ${kindLabel(esc(a.kind))}</span></div>`).join("");
     }
     html += `</div>`;
     box.innerHTML = html;
@@ -1680,7 +1692,7 @@ async function toggleCase(iid, btn){
         escBanner = `<p><span class="badge warn">awaiting admin</span> <span class="note">escalated to ${esc(last.admin_email)} &middot; ${esc(last.when)}</span></p>`;
       }
       el.innerHTML = escBanner + d.incident.alerts.map(a =>
-        `<p><b>[${esc(a.severity)}]</b> ${esc(a.title)}`
+        `<p><b>[${esc(sevWords(a.severity))}]</b> ${esc(a.title)}`
         + (a.mitre_id ? ` <span class="badge mitre" title="${esc(a.mitre_name || "")} — tactic: ${esc(a.mitre_tactic || "")}">${esc(a.mitre_id)}</span>` : "")
         + `<br><span class="note">${esc(a.ts)}${a.detail ? " — " + esc(a.detail) : ""}</span>`
         + (a.trace_id ? `<br><span class="note">Follow-up ID: ${esc(a.trace_id)}</span>` : "")
@@ -1864,7 +1876,7 @@ let TT_DATA = [], TT_SORT = "total_mb", TT_DIR = -1;
 // On-demand review only: loaded once at boot, not on the 5s refresh.
 function sevBadge(sev){
   const cls = sev === "High" ? "bad" : (sev === "Medium" ? "warn" : "ok");
-  return '<span class="badge ' + cls + '">' + esc(sev) + "</span>";
+  return '<span class="badge ' + cls + '">' + esc(sevWords(sev)) + "</span>";
 }
 async function loadAttackSurface(){
   const el = document.getElementById("surface");
@@ -2089,7 +2101,7 @@ function renderNuclei(n){
   const fs = n.findings || [];
   document.getElementById("nucleifindings").innerHTML = fs.length ?
     `<table><tr><th>Device</th><th>Finding</th><th>Urgency</th><th>What it means</th></tr>` +
-    fs.map(f=>`<tr><td><span class="note">${esc(f.ip)}</span></td><td><b>${esc(f.name)}</b><br><span class="note">${esc(f.template_id)}${f.cves ? " &middot; " + esc(f.cves) : ""}</span></td><td><span class="badge ${f.severity === "High" ? "bad" : (f.severity === "Medium" ? "warn" : "ok")}">${esc(f.severity)}</span></td><td>${esc(f.description || "See the finding name above.")}${f.matched_at ? `<br><span class="note">${esc(f.matched_at)}</span>` : ""}</td></tr>`).join("") + `</table>`
+    fs.map(f=>`<tr><td><span class="note">${esc(f.ip)}</span></td><td><b>${esc(f.name)}</b><br><span class="note">${esc(f.template_id)}${f.cves ? " &middot; " + esc(f.cves) : ""}</span></td><td><span class="badge ${f.severity === "High" ? "bad" : (f.severity === "Medium" ? "warn" : "ok")}">${esc(sevWords(f.severity))}</span></td><td>${esc(f.description || "See the finding name above.")}${f.matched_at ? `<br><span class="note">${esc(f.matched_at)}</span>` : ""}</td></tr>`).join("") + `</table>`
     : (lr ? `<p class="note">No findings. A quiet network is a good sign -- nothing suspicious is going on.</p>` : "");
   if (n.running) setTimeout(loadScanStatus, 10000);
 }
@@ -2399,7 +2411,7 @@ PCAP_RESULT_HTML = """<html><head><title>netmon -- pcap results</title>
 {% for s in summary.suggested_actions %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
 <h2>Alerts</h2>
 {% if alerts %}{% for a in alerts %}
-<div class="alert {{ a.severity }}"><b>[{{ a.severity }}] {{ a.title }}</b><br>
+<div class="alert {{ a.severity }}"><b>[{{ sev_words.get(a.severity, a.severity) }}] {{ a.title }}</b><br>
 {% if a.meaning %}<b>What this means:</b> {{ a.meaning }}<br>{% endif %}
 {% if a.is_normal %}<b>Is this normal?</b> {{ a.is_normal }}<br>{% endif %}
 {% if a.what_to_do %}<b>What to do:</b> {{ a.what_to_do }}<br>{% endif %}
@@ -4318,7 +4330,8 @@ def pcap():
             pass
     return render_template_string(PCAP_RESULT_HTML, filename=f.filename,
                                   packets=agg.packets_seen,
-                                  summary=summary, alerts=alerts)
+                                  summary=summary, alerts=alerts,
+                                  sev_words=SEV_WORDS)
 
 
 if __name__ == "__main__":
