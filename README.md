@@ -1,6 +1,7 @@
 # brutedash — Project Orion
 
-A mini SOC analyst for a home network: it watches traffic and SSH logs,
+A mini security-operations (SOC) analyst — a watcher that explains what
+it sees — for a home network: it watches traffic and SSH logs,
 detects suspicious behavior, and explains it in plain English — written so
 a non-technical reader can understand every alert, and engineered so a
 technical reviewer can verify every claim.

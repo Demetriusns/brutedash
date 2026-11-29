@@ -186,12 +186,14 @@ def rule_based_brief(ip, count, severity):
     """Fallback brief in the same structured shape as the LLM output."""
     return {
         "severity": severity,
-        "observed_pattern": (f"{ip} made {count} failed SSH login attempts. "
-                             "Consistent with a brute-force attack."),
+        "observed_pattern": (f"{ip} tried to sign in and failed {count} "
+                             "times. That many failed sign-ins from one "
+                             "address looks like someone trying to break "
+                             "in."),
         "recommended_actions": [
-            "Block the IP at the firewall (or fail2ban).",
-            "Check logs for any successful logins from this IP.",
-            "Review and rotate credentials on targeted accounts.",
+            "Block this address in your router or firewall settings.",
+            "Check whether any sign-in from this address ever succeeded.",
+            "Change the passwords on the accounts it tried.",
         ],
     }
 
@@ -339,8 +341,10 @@ pre{background:#161b22;padding:1em;white-space:pre-wrap} .tag{color:#f85149;font
 """
 
 INDEX_HTML = """<html><head><title>brutedash</title><style>""" + STYLE + """</style></head><body>
-<h1>brutedash &mdash; mini SOC analyst</h1>
-<p>Paste an SSH auth log below, hit <b>Analyze</b>.</p>
+<h1>brutedash &mdash; who tried to break in, in plain English</h1>
+<p>Paste a sign-in log from a computer below (the kind that records failed
+sign-ins), then hit <b>Analyze</b>. The sample log is already filled in
+&mdash; just hit Analyze to see it work.</p>
 <form method="post">
 <textarea name="log" rows="14">{{ sample }}</textarea><br><br>
 <button type="submit">Analyze</button>
@@ -351,18 +355,18 @@ INDEX_HTML = """<html><head><title>brutedash</title><style>""" + STYLE + """</st
 RESULTS_HTML = """<html><head><title>brutedash results</title><style>""" + STYLE + """</style></head><body>
 <h1>Scan results <small style="color:#8b949e">{{ scanned_at }}</small></h1>
 {% if findings %}
-<table><tr><th>IP</th><th>Count</th><th>Severity</th><th></th><th></th></tr>
+<table><tr><th>Address</th><th>Count</th><th>How serious</th><th></th><th></th></tr>
 {% for f in findings %}
 <tr><td>{{ f.ip }}{% if f.detail %}<br><small style="color:#8b949e">{{ f.detail }}</small>{% endif %}</td><td>{{ f.count }}{% if f.count_label %}<br><small style="color:#8b949e">{{ f.count_label }}</small>{% endif %}</td>
-<td class="{{ f.severity|lower }}">{{ f.severity }}</td>
-<td>{% if f.repeat %}<span class="tag">repeat attacker</span>{% endif %}</td>
+<td class="{{ f.severity|lower }}">{{ sev_words.get(f.severity, f.severity) }}</td>
+<td>{% if f.repeat %}<span class="tag">seen before</span>{% endif %}</td>
 <td><form method="post" action="/brief" style="margin:0">
 <input type="hidden" name="ip" value="{{ f.ip }}">
 <input type="hidden" name="count" value="{{ f.count }}">
 <input type="hidden" name="severity" value="{{ f.severity }}">
-<button type="submit">Generate brief</button></form></td></tr>
+<button type="submit">Explain this one</button></form></td></tr>
 {% endfor %}</table>
-{% else %}<p>No brute-force activity detected.</p>{% endif %}
+{% else %}<p>No sign-in attacks found in this log.</p>{% endif %}
 {% if coverage %}
 <h2>Can brutedash spot new SSH keys?</h2>
 <p>SSH keys are one way to sign in without typing anything each time. This says,
@@ -376,25 +380,33 @@ never seen before.</p>
 HISTORY_HTML = """<html><head><title>brutedash history</title><style>""" + STYLE + """</style></head><body>
 <h1>Scan history</h1>
 {% if rows %}
-<table><tr><th>Scanned at</th><th>IP</th><th>Count</th><th>Severity</th></tr>
+<table><tr><th>Scanned at</th><th>Address</th><th>Count</th><th>How serious</th></tr>
 {% for ip, count, severity, scanned_at in rows %}
 <tr><td>{{ scanned_at }}</td><td>{{ ip }}</td><td>{{ count }}</td>
-<td class="{{ severity|lower }}">{{ severity }}</td></tr>
+<td class="{{ severity|lower }}">{{ sev_words.get(severity, severity) }}</td></tr>
 {% endfor %}</table>
 {% else %}<p>No scans yet.</p>{% endif %}
 <p><a href="/">New scan</a></p>
 </body></html>"""
 
 BRIEF_HTML = """<html><head><title>brutedash brief</title><style>""" + STYLE + """</style></head><body>
-<h1>Technical brief: {{ ip }}</h1>
-<p style="color:#8b949e">origin: {{ origin }}</p>
-<pre>Severity: {{ brief.severity }}
+<h1>What happened: {{ ip }}</h1>
+<pre>How serious: {{ sev_words.get(brief.severity, brief.severity) }}
 Observed pattern: {{ brief.observed_pattern }}
 Recommended actions:
 {% for a in brief.recommended_actions %}- {{ a }}
 {% endfor %}</pre>
 <p><a href="/">New scan</a> | <a href="/history">History</a></p>
 </body></html>"""
+
+
+# UX U2 (council review, 2026-11-22): the demo front door rendered raw
+# severity words (Medium/High) while the dashboard's main alert list
+# says "Needs attention"/"Worth a look". Mirror the dashboard's
+# SEV_WORDS (netmon/dashboard.py:934) so the two surfaces speak the
+# same words for the same severity.
+SEV_WORDS = {"Critical": "Act now", "High": "Needs attention",
+             "Medium": "Worth a look", "Low": "Heads up"}
 
 
 # UX U12 (council review, 2026-11-22): a finding's "count" does not
@@ -507,7 +519,8 @@ def index():
         scanned_at = save_detections(findings)
         return render_template_string(RESULTS_HTML, findings=findings,
                                       scanned_at=scanned_at,
-                                      coverage=coverage)
+                                      coverage=coverage,
+                                      sev_words=SEV_WORDS)
     return render_template_string(INDEX_HTML, sample=sample_log())
 
 
@@ -520,7 +533,8 @@ def history():
             "ORDER BY scanned_at DESC, count DESC LIMIT 500").fetchall()
     finally:
         conn.close()
-    return render_template_string(HISTORY_HTML, rows=rows)
+    return render_template_string(HISTORY_HTML, rows=rows,
+                                  sev_words=SEV_WORDS)
 
 
 @app.route("/brief", methods=["POST"])
@@ -550,8 +564,12 @@ def brief():
             return ("Too many brief requests -- the AI budget needs a "
                     "breather. Try again shortly.",
                     429, {"Retry-After": str(retry_after)})
-    brief, source = write_brief(ip, count, severity)
-    return render_template_string(BRIEF_HTML, ip=ip, brief=brief, origin=source)
+    # UX U2: the brief page no longer shows where the words came from
+    # (the "origin:" line) -- the source is an internal detail, not
+    # something the reader needs.
+    brief, _source = write_brief(ip, count, severity)
+    return render_template_string(BRIEF_HTML, ip=ip, brief=brief,
+                                  sev_words=SEV_WORDS)
 
 
 if __name__ == "__main__":

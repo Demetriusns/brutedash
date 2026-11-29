@@ -117,6 +117,7 @@ class TestU11U12DemoCopy(unittest.TestCase):
             from flask import render_template_string
             html = render_template_string(
                 appm.RESULTS_HTML, scanned_at="now", coverage=[],
+                sev_words=appm.SEV_WORDS,
                 findings=[{"ip": IP, "count": 7, "severity": "High",
                            "kind": "username_enumeration",
                            "count_label": appm.count_label(

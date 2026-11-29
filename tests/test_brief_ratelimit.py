@@ -113,7 +113,9 @@ class TestBriefLimiterGating(unittest.TestCase):
             for _ in range(25):
                 resp = _post_brief(self.client)
                 self.assertEqual(resp.status_code, 200)
-                self.assertIn(b"origin: rule-based", resp.data)
+                # UX U2 (2026-11-29): the brief page no longer shows
+                # where the words came from -- no "origin:" line.
+                self.assertNotIn(b"origin:", resp.data)
         self.assertEqual(appm._BRIEF_USAGE, {})
 
     def test_keyed_calls_limited(self):
