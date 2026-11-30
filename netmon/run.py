@@ -17,6 +17,7 @@ Live capture needs root (raw sockets). The dashboard alone does not.
 import argparse
 import os
 import sys
+import tempfile
 import threading
 import time
 
@@ -362,15 +363,32 @@ def main():
 
     if args.pcap:
         from . import capture as capm
-        agg = capm.run_pcap(args.pcap)
-        print(f"Processed {agg.packets_seen} packets from {args.pcap}.")
-        anchor = agg.max_ts or time.time()
-        detm.run_all(now=anchor)
-        summary, origin = expl.summarize(save=True, now=anchor)
-        print(f"\n[{origin}] {summary['headline']}\n")
-        print(summary["whats_happening"])
-        for s in summary["stands_out"]:
-            print(f"  - {s}")
+        from . import db as dbm
+        # H1 (2026-11-30 council review): a diagnostic pcap must never
+        # write production tables or send real emails. Analyze against
+        # an isolated scratch DB with the notify hook paused -- exactly
+        # as the dashboard's /pcap route does (B2). This thread only;
+        # the live monitor is unaffected.
+        scratch = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        scratch.close()
+        try:
+            with dbm.isolated_db(scratch.name), \
+                    dbm.notifications_paused():
+                agg = capm.run_pcap(args.pcap)
+                print(f"Processed {agg.packets_seen} packets from {args.pcap}.")
+                anchor = agg.max_ts or time.time()
+                detm.run_all(now=anchor)
+                summary, origin = expl.summarize(save=True, now=anchor)
+                print(f"\n[{origin}] {summary['headline']}\n")
+                print(summary["whats_happening"])
+                for s in summary["stands_out"]:
+                    print(f"  - {s}")
+        finally:
+            try:
+                os.unlink(scratch.name)
+            except OSError:
+                pass
+        print("Analyzed against a scratch database; production data untouched.")
         return
 
     stop_event = threading.Event()

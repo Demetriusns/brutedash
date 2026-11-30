@@ -214,7 +214,10 @@ class FlowAggregator:
     hostname observations (DHCP option 12, mDNS .local names) and per-IP
     TTL sightings (OS guess via TTL heuristics) for the asset inventory."""
 
-    def __init__(self):
+    def __init__(self, pcap_mode=False):
+        self.pcap_mode = pcap_mode  # H1 (2026-11-30): a pcap-mode
+        # aggregator analyzes someone else's capture -- it must never
+        # stamp the live capture watermark (see flush()).
         self.local_ips = get_local_ips()
         self.whole_network = whole_network_mode()
         self.lan = lan_subnet() if self.whole_network else None
@@ -579,6 +582,11 @@ class FlowAggregator:
         except Exception as exc:
             _log(f"flush: dropped {len(rows)} flow rows: {exc!r}")
             return 0
+        if self.pcap_mode:
+            # H1 (2026-11-30): a pcap-mode aggregator analyzes someone
+            # else's capture -- never stamp the live capture watermark,
+            # even if this flush runs outside an isolation wrapper.
+            return len(rows)
         try:
             dbm.set_meta("last_flow_ts", str(time.time()))
         except Exception as exc:
@@ -677,7 +685,7 @@ def run_pcap(path):
     PcapReader streams one packet at a time instead."""
     if not HAVE_SCAPY:
         raise RuntimeError("scapy is not installed (pip install scapy)")
-    agg = FlowAggregator()
+    agg = FlowAggregator(pcap_mode=True)
     try:
         with PcapReader(path) as reader:
             for pkt in reader:
