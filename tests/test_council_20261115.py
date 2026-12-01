@@ -196,11 +196,12 @@ class TestN2RetentionLock(ScratchDbTestCase):
         real = dbm._lock
         dbm._lock = counter
         try:
-            deleted = retm._prune_table("host_events",
-                                        time.time() - 90 * 86400, 100)
+            deleted, complete = retm._prune_table(
+                "host_events", time.time() - 90 * 86400, 100)
         finally:
             dbm._lock = real
         self.assertEqual(deleted, 250)
+        self.assertTrue(complete)
         # 250 rows / batch 100 = 3 batches = 3 separate acquisitions
         # (pre-fix the whole prune was a single acquisition).
         self.assertGreaterEqual(counter.count, 3)

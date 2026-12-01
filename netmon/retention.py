@@ -27,6 +27,14 @@ SAFETY RULES (deliberate, documented):
     are the record).
   * Deletes run in bounded batches (prune_batch rows per DELETE, default
     5000) so the database never locks for minutes on a big prune.
+  * Each pass is bounded (robustness H2, 2026-12-01): at most
+    prune_max_batches batches per table (default 12) and at most
+    prune_max_seconds wall-clock (default 30). A pass that hits either
+    bound stops with expired rows remaining and the next pass resumes --
+    the monitor loop can never wedge on a legacy backlog, and the
+    scheduled "last run" stamp is only written by a COMPLETE pass, so a
+    partial pass is retried on the next loop tick instead of waiting a
+    full prune interval.
   * Ongoing outages (end_ts NULL) are never pruned, whatever their age.
   * Scan findings, threat-intel feeds, the asset inventory, curated
     device names/types (device_names -- not the raw device_hostnames
@@ -130,15 +138,70 @@ def policy(cfg=None):
     return out
 
 
-def _prune_table(table, cutoff, batch):
+# Remaining-expired counts for the partial-pass log line (innovation
+# seat, 2026-12-01): the same predicates as the DELETEs, as literal
+# COUNTs -- every statement is written out, no interpolated identifiers
+# anywhere (the release gate's B-SQL audit trusts literals only).
+_REMAINING_SQL = {
+    "flows": "SELECT COUNT(*) FROM flows WHERE ts < ?",
+    "dns_queries": "SELECT COUNT(*) FROM dns_queries WHERE ts < ?",
+    "arp_observations": "SELECT COUNT(*) FROM arp_observations"
+                        " WHERE ts < ?",
+    "device_hostnames": "SELECT COUNT(*) FROM device_hostnames"
+                        " WHERE ts < ?",
+    "host_events": "SELECT COUNT(*) FROM host_events WHERE ts < ?",
+    "summaries": "SELECT COUNT(*) FROM summaries WHERE ts < ?",
+    "score_snapshots": "SELECT COUNT(*) FROM score_snapshots"
+                       " WHERE ts < ?",
+    "outages": ("SELECT COUNT(*) FROM outages WHERE start_ts < ?"
+                " AND end_ts IS NOT NULL"),
+    "alerts": ("SELECT COUNT(*) FROM alerts WHERE ts < ?"
+               " AND NOT EXISTS (SELECT 1 FROM incident_alerts ia"
+               " JOIN incidents i ON i.id = ia.incident_id"
+               " WHERE ia.alert_id = alerts.id"
+               " AND i.status IN ('open','escalated'))"),
+}
+
+# Per-pass bounds (H2): defaults, and the config clamps applied to
+# config-derived values. Explicit keyword arguments to prune_once()
+# are used as given (tests pass small ones); config values are clamped.
+_DEFAULT_MAX_SECONDS = 30
+_DEFAULT_MAX_BATCHES = 12
+_MAX_SECONDS_RANGE = (5, 300)
+_MAX_BATCHES_RANGE = (1, 1000)
+
+
+def _budgets(cfg):
+    """(max_seconds, max_batches) for one prune pass from config."""
+    try:
+        secs = float(cfgm.get(cfg, "retention.prune_max_seconds",
+                              _DEFAULT_MAX_SECONDS))
+    except (TypeError, ValueError):
+        secs = _DEFAULT_MAX_SECONDS
+    try:
+        batches = int(cfgm.get(cfg, "retention.prune_max_batches",
+                               _DEFAULT_MAX_BATCHES))
+    except (TypeError, ValueError):
+        batches = _DEFAULT_MAX_BATCHES
+    secs = max(_MAX_SECONDS_RANGE[0], min(secs, _MAX_SECONDS_RANGE[1]))
+    batches = max(_MAX_BATCHES_RANGE[0],
+                  min(batches, _MAX_BATCHES_RANGE[1]))
+    return secs, batches
+
+
+def _prune_table(table, cutoff, batch, deadline=None, max_batches=None):
     """Delete expired rows from one table in bounded batches.
 
-    Returns the total rows deleted. For alerts, the case-mapping rows
+    Returns (rows_deleted, complete). For alerts, the case-mapping rows
     are deleted for the same expired batch first (same transaction), so
     no orphan references survive -- while alerts on open/escalated cases
-    are never touched.
+    are never touched. `complete` is False when the per-pass batch cap
+    or wall-clock deadline stopped the table with expired rows still
+    present; the next pass resumes it.
     """
     total = 0
+    complete = True
+    batches = 0
     try:
         conn = dbm._db()
         if table == "alerts":
@@ -155,7 +218,14 @@ def _prune_table(table, cutoff, batch):
                     n = cur.rowcount or 0
                     conn.commit()
                 total += n
+                batches += 1
                 if n < batch:
+                    break
+                if max_batches is not None and batches >= max_batches:
+                    complete = False
+                    break
+                if deadline is not None and time.monotonic() > deadline:
+                    complete = False
                     break
         else:
             sql = _PRUNE_SQL[table]
@@ -165,19 +235,42 @@ def _prune_table(table, cutoff, batch):
                     n = cur.rowcount or 0
                     conn.commit()
                 total += n
+                batches += 1
                 if n < batch:
+                    break
+                if max_batches is not None and batches >= max_batches:
+                    complete = False
+                    break
+                if deadline is not None and time.monotonic() > deadline:
+                    complete = False
                     break
     except Exception as exc:
         _log(f"prune of {table} failed partway ({exc!r});"
              f" {total} rows deleted before the failure")
-    return total
+    return total, complete
 
 
-def prune_once(now=None, batch=None, cfg=None):
-    """Run one full prune pass. Returns {table: rows_deleted}.
+def _remaining_expired(table, cutoff):
+    """Expired rows still present in `table` (0 on any error)."""
+    try:
+        conn = dbm._db()
+        with dbm._lock:
+            cur = conn.execute(_REMAINING_SQL[table], (cutoff,))
+            row = cur.fetchone()
+        return int(row[0]) if row else 0
+    except Exception:
+        return 0
 
-    Bounded batches keep every DELETE short; a failure in one table is
-    logged and the pass continues with the next. Never raises.
+
+def prune_once_detailed(now=None, batch=None, cfg=None,
+                        max_seconds=None, max_batches=None):
+    """Run one bounded prune pass.
+
+    Returns (counts, complete, remaining): {table: rows_deleted},
+    whether every expired row was deleted, and {table: expired rows
+    still present} for tables the pass did not finish. A pass that hits
+    the wall-clock budget or the per-table batch cap stops early; the
+    next pass resumes where it left off. Never raises.
     """
     now = now if now is not None else time.time()
     cfg = cfg if cfg is not None else cfgm.load_cached()
@@ -187,19 +280,71 @@ def prune_once(now=None, batch=None, cfg=None):
     except (TypeError, ValueError):
         batch = 5000
     batch = max(100, min(batch, 100000))
+    if max_seconds is None or max_batches is None:
+        cfg_secs, cfg_batches = _budgets(cfg)
+        if max_seconds is None:
+            max_seconds = cfg_secs
+        if max_batches is None:
+            max_batches = cfg_batches
+    try:
+        max_seconds = float(max_seconds)
+    except (TypeError, ValueError):
+        max_seconds = _DEFAULT_MAX_SECONDS
+    try:
+        max_batches = int(max_batches)
+    except (TypeError, ValueError):
+        max_batches = _DEFAULT_MAX_BATCHES
+    max_seconds = max(0.01, max_seconds)
+    max_batches = max(1, max_batches)
+    deadline = time.monotonic() + max_seconds
     pol = policy(cfg)
     counts = {}
+    remaining = {}
+    complete = True
     for table, key in _TABLES:
         days = pol.get(key, 0)
         if not days or days <= 0:
             continue  # 0/negative disables pruning for this type
         cutoff = now - days * 86400
-        counts[table] = _prune_table(table, cutoff, batch)
+        deleted, done = _prune_table(table, cutoff, batch,
+                                    deadline=deadline,
+                                    max_batches=max_batches)
+        counts[table] = deleted
+        if not done:
+            complete = False
+            remaining[table] = _remaining_expired(table, cutoff)
     kept = ", ".join(f"{t}: {n}" for t, n in counts.items() if n) or "none"
-    _log(f"prune pass deleted -- {kept}")
+    if complete:
+        _log(f"prune pass deleted -- {kept}")
+    else:
+        left = ", ".join(f"{t}: {n}" for t, n in remaining.items())
+        _log(f"prune pass hit its budget ({max_seconds:g}s /"
+             f" {max_batches} batches per table) -- partial: deleted"
+             f" {kept}; expired rows remaining -- {left};"
+             f" resumes next pass")
+    return counts, complete, remaining
+
+
+def prune_once(now=None, batch=None, cfg=None,
+               max_seconds=None, max_batches=None):
+    """Run one bounded prune pass. Returns {table: rows_deleted}.
+
+    Bounded batches keep every DELETE short; a failure in one table is
+    logged and the pass continues with the next. The pass itself is
+    bounded (H2): hitting the wall-clock budget or the per-table batch
+    cap stops it early with rows remaining for the next pass. The
+    "last run" stamp is written only by a COMPLETE pass, so a partial
+    pass is retried on the next loop tick instead of waiting a full
+    prune interval. Never raises.
+    """
+    now = now if now is not None else time.time()
+    counts, complete, _remaining = prune_once_detailed(
+        now=now, batch=batch, cfg=cfg,
+        max_seconds=max_seconds, max_batches=max_batches)
     try:
-        dbm.set_meta(_LAST_RUN_KEY, str(now))
         dbm.set_meta(_LAST_COUNTS_KEY, json.dumps(counts))
+        if complete:
+            dbm.set_meta(_LAST_RUN_KEY, str(now))
     except Exception:
         pass
     return counts
@@ -227,7 +372,11 @@ def maybe_prune(now=None, cfg=None):
 
     Called from the monitor loop via pipeline.safe_step -- best-effort,
     never breaks the loop. Returns the counts dict, or None when the
-    prune is disabled or not yet due. Never raises.
+    prune is disabled or not yet due. A partial pass (H2: the pass hit
+    its time/batch budget with expired rows remaining) does NOT stamp
+    the last-run time, so the next loop tick retries it and the backlog
+    clears over successive passes instead of waiting a full interval.
+    Never raises.
     """
     now = now if now is not None else time.time()
     try:

@@ -221,7 +221,14 @@ def _monitor_loop(stop_event, digest_hours=24, loop_state=None):
         pipelinem.safe_step("rewind", _rewind)
         # Data retention (batch 16): daily prune of expired rows in
         # bounded batches. Best-effort; never breaks the loop.
-        pipelinem.safe_step("retention", _retention)
+        # Robustness H2 (2026-12-01): the one-interval deadline, like
+        # the other long steps -- an overrun detaches to a background
+        # worker instead of wedging the loop. Thread-safe by the same
+        # mechanism those steps rely on: every prune batch runs under
+        # the shared dbm._lock, and safe_step's in-flight registry
+        # guarantees no two retention passes overlap.
+        pipelinem.safe_step("retention", _retention,
+                            timeout=DETECT_INTERVAL)
         if digest_hours > 0 and now - last_digest >= digest_hours * 3600:
             last_digest = now
             pipelinem.safe_step("digest", _digest)

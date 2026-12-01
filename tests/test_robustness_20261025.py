@@ -139,7 +139,7 @@ class TestTimedSafeStep(unittest.TestCase):
 
 
 class TestRunWiring(unittest.TestCase):
-    def test_deadline_wired_to_exactly_the_three_long_steps(self):
+    def test_deadline_wired_to_the_long_steps_including_retention(self):
         path = os.path.join(os.path.dirname(__file__), "..",
                             "netmon", "run.py")
         with open(path, encoding="utf-8") as fh:
@@ -148,10 +148,13 @@ class TestRunWiring(unittest.TestCase):
             self.assertIn(f'safe_step("{step}"', src)
         # The three scanner calls plus ingest (council review
         # 2026-11-15, robustness N1: a huge ingest backlog gets the
-        # same detach-instead-of-wedging deadline) are the only
+        # same detach-instead-of-wedging deadline) and retention
+        # (council review 2026-11-29, robustness H2: an unbounded
+        # prune wedges the loop the same way) are the only
         # timeout=DETECT_INTERVAL uses.
         self.assertIn('safe_step("ingest"', src)
-        self.assertEqual(src.count("timeout=DETECT_INTERVAL"), 4)
+        self.assertIn('safe_step("retention"', src)
+        self.assertEqual(src.count("timeout=DETECT_INTERVAL"), 5)
 
 
 if __name__ == "__main__":

@@ -119,6 +119,12 @@ DEFAULTS = {
         "prune_enabled": True,     # the daily prune job
         "prune_batch": 5000,       # rows per DELETE -- bounded, never locks for minutes
         "prune_interval_hours": 24,
+        # Per-pass bounds (robustness H2, 2026-12-01): a prune pass
+        # stops after this many seconds or this many batches per table,
+        # with expired rows remaining for the next pass -- the monitor
+        # loop can never wedge on a legacy backlog.
+        "prune_max_seconds": 30,   # wall-clock budget per pass (clamped 5-300)
+        "prune_max_batches": 12,   # batches per table per pass (clamped 1-1000)
     },
     "monitor": {
         # healthchecks.io ping URL for the heartbeat. Empty = disabled.
@@ -266,6 +272,8 @@ retention:
   prune_enabled: true       # daily prune job from the monitor loop
   prune_batch: 5000         # rows per DELETE -- bounded so the database never locks for minutes
   prune_interval_hours: 24
+  prune_max_seconds: 30     # wall-clock budget per prune pass (H2, 2026-12-01)
+  prune_max_batches: 12     # batches per table per prune pass (H2, 2026-12-01)
 
 monitor:
   heartbeat_url: ""  # healthchecks.io ping URL; empty = heartbeat disabled
