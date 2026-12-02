@@ -434,7 +434,7 @@ _OWNER_ONLY_HTML = """<html><head><title>netmon -- owner only</title>
 <style>""" + STYLE + """</style></head><body>
 <h1>Owner sign-in required</h1>
 <p>{{ message }}</p>
-<p><a href="/">Back to the dashboard</a> | <form action="/logout" method="post" style="display:inline"><button type="submit" class="linkbtn">Sign in as owner</button></form></p>
+<p><a href="/">Back to the dashboard</a> | <form action="/logout" method="post" style="display:inline"><button type="submit" class="linkbtn">Sign out and sign in as owner</button></form></p>
 </body></html>"""
 
 
