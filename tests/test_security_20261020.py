@@ -6,9 +6,11 @@ dict, monotonic clock, fixed 30/min + 600/hour caps, not LLM-gated),
 /history is capped at LIMIT 500, and save_detections prunes rows older
 than 30 days.
 M3 (adapted): ipintel._fetch reads at most 64KB+1 and drops over-cap
-bodies. (The https swap was NOT applied: the free ip-api endpoint
-refuses SSL -- verified live 2026-10-20 -- so the scheme change is a
-staged Tier 2 provider decision.)
+bodies. (The https swap was NOT applied at the time: the free ip-api
+endpoint refuses SSL -- verified live 2026-10-20 -- so the scheme
+change was a staged Tier 2 provider decision. It shipped 2026-12-03
+as a provider switch to ipapi.co; the payload shapes in
+TestIpIntelFetchCap now use that schema.)
 L1: app.get_db() and ipintel._db() self-heal detections.db to 0600.
 L2: netmon.config.load() self-heals an existing config.yaml to 0600.
 
@@ -212,22 +214,25 @@ class _FakeResp:
 class TestIpIntelFetchCap(unittest.TestCase):
     def test_small_reply_parsed_and_read_is_bounded(self):
         body = json.dumps({
-            "status": "success", "country": "United States",
-            "org": "Example ISP", "proxy": False, "hosting": True,
+            "ip": "8.8.8.8", "country_name": "United States",
+            "country_code": "US", "org": "Example ISP",
         }).encode()
         resp = _FakeResp(body)
         with mock.patch.object(ipintel.urllib.request, "urlopen",
                                return_value=resp):
             intel = ipintel._fetch("8.8.8.8")
         self.assertEqual(intel["country"], "United States")
-        self.assertTrue(intel["hosting"])
+        self.assertEqual(intel["org"], "Example ISP")
+        # ipapi.co provides no proxy/hosting flags: the keys stay
+        # absent rather than being invented as False.
+        self.assertNotIn("proxy", intel)
+        self.assertNotIn("hosting", intel)
         self.assertEqual(resp.read_sizes, [ipintel.MAX_RESPONSE_BYTES + 1])
 
     def test_over_cap_reply_dropped(self):
         big = json.dumps({
-            "status": "success", "country": "X",
+            "ip": "8.8.8.8", "country_name": "X",
             "org": "Y" * (ipintel.MAX_RESPONSE_BYTES + 100),
-            "proxy": False, "hosting": False,
         }).encode()
         resp = _FakeResp(big)
         with mock.patch.object(ipintel.urllib.request, "urlopen",

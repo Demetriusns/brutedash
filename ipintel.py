@@ -5,11 +5,16 @@ Before writing a technical brief, the analyst enriches the attacker IP
 the raw log lines. This is the project's "tool use": gather evidence with a
 tool, then reason over it.
 
-Uses the free ip-api.com endpoint (no key needed). Results are cached in
-SQLite for 24h; failures are cached for 10 minutes so an outage costs one
-stall per IP per window, not one per brief. Any failure -- no network,
-rate limit, reserved IP range -- returns {} and the brief is written
-without enrichment. Intel never blocks the brief.
+Uses the free ipapi.co endpoint over HTTPS (no key needed). Results are
+cached in SQLite for 24h; failures are cached for 10 minutes so an outage
+costs one stall per IP per window, not one per brief. Any failure -- no
+network, rate limit, reserved IP range -- returns {} and the brief is
+written without enrichment. Intel never blocks the brief.
+
+Provider note: ipapi.co does not return the proxy/hosting flags the old
+ip-api provider gave, so enrichment dicts no longer carry those keys at
+all -- absent means unknown, never "False". describe() renders flags
+only when the keys are present.
 """
 import json
 import os
@@ -19,14 +24,13 @@ import urllib.request
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "detections.db")
-# Plain HTTP is a known, accepted-for-now constraint, not an oversight:
-# the free ip-api endpoint refuses HTTPS ("SSL unavailable for this
-# endpoint, order a key" -- verified live 2026-10-20), so a scheme swap
-# silently kills enrichment. Moving to a keyed/HTTPS provider is staged
-# as a Tier 2 proposal (warden/state/proposals/, 2026-10-20). Until
-# then the response is size-capped below and treated as untrusted
-# context only (the brief shape is validated in app.py).
-API_URL = "http://ip-api.com/json/{ip}?fields=status,country,org,proxy,hosting,query"
+# Provider switched 2026-12-03 (owner-approved Option B of the
+# 2026-10-20 Tier 2 proposal): ip-api's free endpoint is plaintext-HTTP
+# only (HTTPS is a paid feature -- verified live 2026-10-20), so
+# enrichment moved to ipapi.co, which serves free HTTPS. The response
+# is still size-capped below and treated as untrusted context only
+# (the brief shape is validated in app.py).
+API_URL = "https://ipapi.co/{ip}/json/"
 CACHE_TTL = 24 * 3600  # seconds
 # Robustness L8 (council review, 2026-11-01): how long a failed lookup
 # is cached before it is retried. A negative row is stored with empty
@@ -68,12 +72,16 @@ def _fetch(ip):
     if len(raw) > MAX_RESPONSE_BYTES:
         return {}
     data = json.loads(raw.decode("utf-8"))
-    if data.get("status") != "success":
+    # ipapi.co signals failure in-band ({"error": true, "reason": ...},
+    # e.g. reserved IPs); a 429 rate-limit raises in urlopen instead and
+    # is handled by lookup_ip's failure path.
+    if data.get("error"):
         return {}
-    return {"country": data.get("country") or "unknown",
-            "org": data.get("org") or "unknown",
-            "proxy": bool(data.get("proxy")),
-            "hosting": bool(data.get("hosting"))}
+    # No proxy/hosting keys: ipapi.co does not provide those flags, and
+    # an absent flag must stay absent -- never invent a False for a
+    # signal we no longer receive.
+    return {"country": data.get("country_name") or "unknown",
+            "org": data.get("org") or "unknown"}
 
 
 def lookup_ip(ip):
@@ -100,19 +108,29 @@ def lookup_ip(ip):
                 if age < NEGATIVE_CACHE_TTL:
                     return {}
             elif age < CACHE_TTL:
-                return {"country": row[0], "org": row[1],
-                        "proxy": bool(row[2]), "hosting": bool(row[3])}
+                cached = {"country": row[0], "org": row[1]}
+                # Rows cached before the 2026-12-03 provider switch
+                # hold real ip-api flags; newer rows store NULL (flag
+                # not provided). Only surface a flag that exists.
+                if row[2] is not None:
+                    cached["proxy"] = bool(row[2])
+                if row[3] is not None:
+                    cached["hosting"] = bool(row[3])
+                return cached
         try:
             intel = _fetch(ip)
         except Exception:
             intel = {}
         if intel:
+            proxy = intel.get("proxy")
+            hosting = intel.get("hosting")
             conn.execute(
                 "INSERT OR REPLACE INTO ip_intel "
                 "(ip, country, org, proxy, hosting, fetched_at) "
                 "VALUES (?,?,?,?,?,?)",
                 (ip, intel["country"], intel["org"],
-                 int(intel["proxy"]), int(intel["hosting"]), time.time()))
+                 None if proxy is None else int(proxy),
+                 None if hosting is None else int(hosting), time.time()))
         else:
             conn.execute(
                 "INSERT OR REPLACE INTO ip_intel "
