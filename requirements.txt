@@ -10,4 +10,5 @@ openai==3.63.0
 PyYAML==6.0.4  # config.yaml parsing (netmon/config.py); 6.0.4 fixes exponential merge-key expansion, adds cp315 wheels
 
 # --- public demo deployment (Render free tier) ---
-gunicorn==23.0.0  # WSGI server for the Render web service; start: gunicorn app:app --bind 0.0.0.0:$PORT
+gunicorn==27.0.1  # WSGI server for the Render web service; start: gunicorn app:app --bind 0.0.0.0:$PORT
+# gunicorn >=25.1 opens a control socket at <appdir>/.gunicorn/gunicorn.ctl on startup (app dir must be writable, Render's is); pass --no-control-socket if a future host mounts the app dir read-only
