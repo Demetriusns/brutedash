@@ -835,6 +835,7 @@ history.</p>
 <span class="note">Incident briefs download as PDFs from each case timeline.</span></p>
 
 <h3>Forensic rewind</h3>
+<p class="note">Rewind lets you look back at what your network was doing around a past alert, minute by minute.</p>
 <div id="rewindstatus"><p class="note">Loading...</p></div>
 </section>
 
@@ -1655,17 +1656,20 @@ async function loadCases(){
     const r = await fetch("/api/incidents?status=" + encodeURIComponent(status));
     const d = await r.json();
     CASES_CACHE = d.incidents || [];
+    const helperOk = !!d.helper_configured;
     el.innerHTML = CASES_CACHE.length ? CASES_CACHE.map(c =>
       `<div class="alert ${esc(c.severity)}"><b>${esc(c.title)}</b>`
       + ` <span class="note">${c.alert_count} alert${c.alert_count === 1 ? "" : "s"} &middot; updated ${esc(c.updated)}</span>`
       + `<br><span class="note">${esc(c.summary || "")}</span>`
       + `<br><button class="btn-sm ghost" onclick="toggleCase(${c.id}, this)">show timeline</button>`
       + (c.status === "escalated"
-          ? ` <span class="badge warn">awaiting admin</span>`
+          ? ` <span class="badge warn">waiting for help</span>`
           : "")
       + (canWrite() ? (status === "open"
           ? ` <button class="btn-sm ghost" onclick="closeCase(${c.id})">close case</button>`
-            + ` <button class="btn-sm" data-iid="${c.id}" onclick="escalateCase(this.dataset.iid)">escalate to admin</button>`
+            + (helperOk
+                ? ` <button class="btn-sm" data-iid="${c.id}" onclick="escalateCase(this.dataset.iid)">Email this case to someone who can help</button>`
+                : ` <span class="note">No helper email is set up yet, so this case can't be emailed for help yet.</span>`)
           : (status === "escalated"
               ? ` <button class="btn-sm ghost" onclick="closeCase(${c.id})">close case</button>`
               : ` <button class="btn-sm ghost" onclick="reopenCase(${c.id})">reopen</button>`))
@@ -1689,7 +1693,7 @@ async function toggleCase(iid, btn){
       const sentEsc = (d.incident.escalations || []).filter(e => e.sent_ok);
       if (sentEsc.length) {
         const last = sentEsc[sentEsc.length - 1];
-        escBanner = `<p><span class="badge warn">awaiting admin</span> <span class="note">escalated to ${esc(last.admin_email)} &middot; ${esc(last.when)}</span></p>`;
+        escBanner = `<p><span class="badge warn">waiting for help</span> <span class="note">emailed to ${esc(last.admin_email)} &middot; ${esc(last.when)}</span></p>`;
       }
       el.innerHTML = escBanner + d.incident.alerts.map(a =>
         `<p><b>[${esc(sevWords(a.severity))}]</b> ${esc(a.title)}`
@@ -1725,9 +1729,9 @@ async function escalateCase(iid){
   if(!canWrite()) return;  // viewer role: read-only
   const c = CASES_CACHE.find(x => x.id === Number(iid));
   const title = c ? c.title : "this case";
-  const msg = `Escalate "${title}" to your administrator?
+  const msg = `Email "${title}" to someone who can help?
 
-This packages the whole case -- timeline, what was found, what you already tried -- and emails it to the admin address in your config. The case will show as "awaiting admin" until it is closed.`;
+This packages the whole case -- timeline, what was found, what you already tried -- and emails it to the helper email address you set up. The case will show as "waiting for help" until it is closed.`;
   if (!confirm(msg)) return;
   const r = await fetch("/api/incidents/" + iid + "/escalate", {method:"POST"});
   const d = await r.json();
@@ -2613,9 +2617,18 @@ def api_incidents():
         cases = dbm.list_incidents(status=status)
     except Exception:
         cases = []
+    # UX H1: the cases UI may only offer "email this case for help"
+    # when a helper address is actually configured -- otherwise the
+    # button would promise an action that cannot succeed.
+    try:
+        from . import escalate as escm
+        helper_configured = escm.valid_admin_email(escm.admin_email())
+    except Exception:
+        helper_configured = False
     return jsonify({"incidents": [
         {**c, "created": _fmt_ts(c["created_ts"]),
-         "updated": _fmt_ts(c["updated_ts"])} for c in cases]})
+         "updated": _fmt_ts(c["updated_ts"])} for c in cases],
+        "helper_configured": helper_configured})
 
 
 @app.route("/api/incidents/<int:iid>")
@@ -2947,12 +2960,13 @@ def playbook(slug):
     parts.append("<h2>When to escalate</h2>")
     parts.append("<p>" + _html.escape(guide["escalate"]) + "</p>")
     parts.append(
-        '<p>To escalate: open the <a href="/#cases">Cases</a> page, find'
-        ' the case for this, and hit <b>Escalate to admin</b>. It packages'
-        ' the whole timeline, what was found, and what you already tried,'
-        ' and emails it to your administrator. If the button says no admin'
-        " email is set, add your administrator's email in"
-        ' config.yaml under response &rarr; admin_email first.</p>')
+        '<p>To get help with a case: open the <a href="/#cases">Cases</a>'
+        ' page, find the case for this, and hit <b>Email this case to'
+        ' someone who can help</b>. It packages the whole timeline, what'
+        ' was found, and what you already tried, and emails it to the'
+        ' helper email address you set up. If no helper email is set up'
+        ' yet, add one in config.yaml under response &rarr; admin_email'
+        ' first.</p>')
     parts.append('<p><a href="/#surface">&larr; Back to Attack surface</a>'
                  ' | <a href="/#cases">Cases</a></p>')
     parts.append("</body></html>")
