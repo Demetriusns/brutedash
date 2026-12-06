@@ -14,8 +14,11 @@ Output is JSON-schema validated before it is saved or shown -- the same
 discipline as brutedash's brief writer.
 """
 import json
+import logging
 import os
 import time
+
+log = logging.getLogger(__name__)
 
 from . import db as dbm
 from . import config as cfgm
@@ -341,6 +344,11 @@ def summarize(window_min=WINDOW_MIN, save=True, now=None):
                              summary["suggested_actions"], origin)
         return summary, origin
     except Exception as e:  # explainer never breaks the monitor
+        # Council 2026-12-06 (UX H4): never show the user a raw exception
+        # string -- log it server-side, show a plain next step instead.
+        log.warning("explainer summary failed: %s", e)
         return {"headline": "Summary unavailable",
-                "whats_happening": f"The explainer hit an error: {e}.",
+                "whats_happening": "The summary couldn't be built this "
+                "time. Your alerts above are still up to date -- try "
+                "'Explain now' again in a few minutes.",
                 "stands_out": [], "suggested_actions": []}, "error"

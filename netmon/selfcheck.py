@@ -338,16 +338,29 @@ def maybe_scheduled_selfcheck():
         return None
 
 
+def _meta_or_none(key):
+    """dbm.get_meta that degrades to None instead of raising.
+
+    Council 2026-12-06 (robustness L8): a corrupt/locked DB must turn
+    the status read into a degraded answer, not an exception -- the
+    status page is needed most exactly when the DB is unhealthy.
+    """
+    try:
+        return dbm.get_meta(key)
+    except Exception:
+        return None
+
+
 def status_summary():
     """Last run summary for the dashboard."""
-    raw = dbm.get_meta("selfcheck_last_ts")
+    raw = _meta_or_none("selfcheck_last_ts")
     try:
         last = float(raw) if raw else 0
     except (TypeError, ValueError):
         last = 0
     return {
         "last_run_ts": last or None,
-        "status": dbm.get_meta("selfcheck_last_status") or "never run",
+        "status": _meta_or_none("selfcheck_last_status") or "never run",
         "platform": platform.system(),
         "hostname": socket.gethostname(),
     }
