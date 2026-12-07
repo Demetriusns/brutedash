@@ -409,10 +409,10 @@ section.block:nth-of-type(4){animation-delay:.15s}
 FONTS_HTML = """<link rel="preconnect" href="https://api.fontshare.com" crossorigin>
 <link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&f[]=clash-display@500,600,700&display=swap" rel="stylesheet">"""
 
-LOGIN_HTML = """<html><head><title>netmon -- sign in</title>
+LOGIN_HTML = """<html><head><title>brutedash -- sign in</title>
 """ + FONTS_HTML + """
 <style>""" + STYLE + """</style></head><body>
-<h1>netmon sign in</h1>
+<h1>brutedash sign in</h1>
 <p class="note">This dashboard is password-protected. Enter the dashboard
 password to continue.</p>
 {% if cleartext_warning %}<p class="high">&#9888; This sign-in page is
@@ -430,7 +430,7 @@ use the owner password. (The owner can add a read-only viewer password under
 </body></html>"""
 
 
-_OWNER_ONLY_HTML = """<html><head><title>netmon -- owner only</title>
+_OWNER_ONLY_HTML = """<html><head><title>brutedash -- owner only</title>
 <style>""" + STYLE + """</style></head><body>
 <h1>Owner sign-in required</h1>
 <p>{{ message }}</p>
@@ -670,13 +670,13 @@ def logout():
     session.clear()
     return redirect("/login" if _auth_enabled() else "/")
 
-INDEX_HTML = """<html><head><title>netmon -- your network, explained</title>
+INDEX_HTML = """<html><head><title>brutedash -- your network, explained</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="preconnect" href="https://api.fontshare.com" crossorigin>
 <link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&f[]=clash-display@500,600,700&display=swap" rel="stylesheet">
 <style>""" + STYLE + """</style></head><body class="%%BODY_CLASS%%">
 <nav class="top">
-<a class="brand" href="/">netmon</a>
+<a class="brand" href="/">brutedash</a>
 <span id="status-pill" class="pill ok">&#9679; LIVE</span>
 %%ROLE_BADGE%%
 <a class="nl" href="#overview">Overview</a>
@@ -996,7 +996,7 @@ async function refreshInner(){
   const sb = document.getElementById("stalebanner");
   if (d.stale) {
     sb.style.display = "block";
-    sb.textContent = "No fresh data \u2014 the monitor may have stopped. Check that netmon is still running.";
+    sb.textContent = "No fresh data \u2014 the monitor may have stopped. Check that brutedash is still running.";
   } else {
     sb.style.display = "none";
   }
@@ -1027,7 +1027,7 @@ async function refreshInner(){
   // Nav: live/stale pill + urgent-alert badge.
   const pill = document.getElementById("status-pill");
   if (pill) {
-    if (d.stale) { pill.innerHTML = "&#9679; STALE"; pill.className = "pill warn"; }
+    if (d.stale) { pill.innerHTML = "&#9679; Not updating"; pill.className = "pill warn"; }
     else { pill.innerHTML = "&#9679; LIVE"; pill.className = "pill ok"; }
   }
   const urgent = alertList.filter(a => a.status === "new" &&
@@ -2390,7 +2390,7 @@ loadScore(); loadRewindStatus();
 """
 
 
-PCAP_HTML = """<html><head><title>netmon -- analyze pcap</title>
+PCAP_HTML = """<html><head><title>brutedash -- analyze pcap</title>
 <style>""" + STYLE + """</style></head><body>
 <h1>Analyze a pcap file</h1>
 <p class="note">Upload a .pcap (e.g. exported from Wireshark). It runs through the
@@ -2402,7 +2402,7 @@ same pipeline: flows, detection rules, and a plain-English AI explanation.</p>
 <p><a href="/">Back to live dashboard</a></p>
 </body></html>"""
 
-PCAP_RESULT_HTML = """<html><head><title>netmon -- pcap results</title>
+PCAP_RESULT_HTML = """<html><head><title>brutedash -- pcap results</title>
 <style>""" + STYLE + """</style></head><body>
 <h1>pcap results: {{ filename }}</h1>
 <p class="note">{{ packets }} packets processed.</p>
@@ -2424,7 +2424,7 @@ PCAP_RESULT_HTML = """<html><head><title>netmon -- pcap results</title>
 <p><a href="/pcap">Analyze another</a> | <a href="/">Live dashboard</a></p>
 </body></html>"""
 
-PCAP_SLOWDOWN_HTML = """<html><head><title>netmon -- slow down</title>
+PCAP_SLOWDOWN_HTML = """<html><head><title>brutedash -- slow down</title>
 <style>""" + STYLE + """</style></head><body>
 <h1>Slow down a moment</h1>
 <p>Too many AI analyses too fast -- the AI budget needs a breather.
@@ -2917,11 +2917,11 @@ def playbook(slug):
     info = asm.PLAYBOOK_SLUGS.get(slug, {})
     title = info.get("title") or "Fix-it guide"
     blurb = info.get("blurb") or ""
-    nav = ('<nav class="top"><a class="brand" href="/">netmon</a>'
+    nav = ('<nav class="top"><a class="brand" href="/">brutedash</a>'
            '<a class="nl" href="/#surface">Attack surface</a>'
            '<a class="nl" href="/#cases">Cases</a></nav>')
     head = ("<html><head><title>" + _html.escape(title)
-            + " -- netmon playbook</title>"
+            + " -- brutedash playbook</title>"
             + '<meta name="viewport" content="width=device-width,'
             ' initial-scale=1">'
             + "<style>" + STYLE + "</style></head><body>" + nav
@@ -3973,7 +3973,7 @@ def _ai_assist():
         return None
 
 
-ASK_HTML = """<html><head><title>netmon -- ask your network</title>
+ASK_HTML = """<html><head><title>brutedash -- ask your network</title>
 <style>""" + STYLE + """</style></head><body>
 <h1>Ask your network</h1>
 <p class="note">Ask a plain-English question about what's happening on your
