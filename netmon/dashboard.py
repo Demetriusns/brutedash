@@ -97,6 +97,14 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SEV_WORDS = {"Critical": "Act now", "High": "Needs attention",
              "Medium": "Worth a look", "Low": "Heads up"}
 
+# Plain-English summary origin (council review 2026-11-29, UX M2): the
+# explainer's origin is internal vocabulary ("llm" / "rule-based") and
+# stays that way in the DB and API JSON, but user-visible pages render
+# it through this map. Unknown/absent origins render no phrase at all --
+# never the raw value.
+ORIGIN_WORDS = {"llm": "written with AI help",
+                "rule-based": "written by the built-in rules"}
+
 # Dashboard sign-in: owner vs viewer roles (Phase 3.5 batch 16).
 #
 # Two shared secrets, no user database -- right-sized for a home/small-biz
@@ -945,6 +953,10 @@ const SEV_WORDS = {Critical:"Act now", High:"Needs attention", Medium:"Worth a l
 // words a user reads match the words the filter offers. Unknown
 // severities fall back to the raw word.
 function sevWords(sev){ return SEV_WORDS[sev] || sev; }
+const ORIGIN_WORDS = {llm:"written with AI help", "rule-based":"written by the built-in rules"};
+// M2: same rule as SEV_WORDS -- the summary origin a user sees is plain
+// language, and an unknown/absent origin renders no phrase at all.
+function originWords(origin){ return ORIGIN_WORDS[origin] || ""; }
 function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");}
 // Live traffic graph: MB and packets per 5s tick from cumulative counters, last ~6 min.
 let TR_HIST = [];
@@ -1100,7 +1112,7 @@ async function refreshInner(){
 
   const s = d.summary;
   if (s && !EXPLAINING) document.getElementById("summarybody").innerHTML =
-    `<p><b>${esc(s.headline)}</b> <span class="note">(${esc(s.origin)}, ${s.window_min} min window)</span></p>`
+    `<p><b>${esc(s.headline)}</b> <span class="note">(${originWords(s.origin) ? esc(originWords(s.origin)) + ", " : ""}${s.window_min} min window)</span></p>`
     + `<p>${esc(s.whats_happening)}</p>`
     + (s.stands_out.length ? "<b>Stands out:</b><ul>" + s.stands_out.map(x=>`<li>${esc(x)}</li>`).join("") + "</ul>" : "")
     + (s.suggested_actions.length ? "<b>Suggested:</b><ul>" + s.suggested_actions.map(x=>`<li>${esc(x)}</li>`).join("") + "</ul>" : "");
@@ -1219,7 +1231,7 @@ async function explain(){
         + ' too fast. Try again in a minute; a fresh one also arrives on'
         + ' its own every 15 minutes.</p>';
     } else if (!d.ok) throw new Error(d.error || "server refused");
-    else sdiv.innerHTML = '<p class="note">Summary updated (' + esc(d.origin) + ').</p>';
+    else sdiv.innerHTML = '<p class="note">Summary updated' + (originWords(d.origin) ? ' (' + esc(originWords(d.origin)) + ')' : '') + '.</p>';
   } catch(e) {
     sdiv.innerHTML = '<p class="note">Could not regenerate the summary: '
       + esc(e.message) + '. It retries on its own every 15 minutes.</p>';
@@ -2407,7 +2419,7 @@ PCAP_RESULT_HTML = """<html><head><title>brutedash -- pcap results</title>
 <h1>pcap results: {{ filename }}</h1>
 <p class="note">{{ packets }} packets processed.</p>
 <h2>AI explanation</h2>
-<p><b>{{ summary.headline }}</b> <span class="note">({{ summary.origin }})</span></p>
+<p><b>{{ summary.headline }}</b>{% if (origin_words or {}).get(summary.origin) %} <span class="note">({{ (origin_words or {}).get(summary.origin) }})</span>{% endif %}</p>
 <p>{{ summary.whats_happening }}</p>
 {% if summary.stands_out %}<b>Stands out:</b><ul>
 {% for s in summary.stands_out %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
@@ -4345,7 +4357,8 @@ def pcap():
     return render_template_string(PCAP_RESULT_HTML, filename=f.filename,
                                   packets=agg.packets_seen,
                                   summary=summary, alerts=alerts,
-                                  sev_words=SEV_WORDS)
+                                  sev_words=SEV_WORDS,
+                                  origin_words=ORIGIN_WORDS)
 
 
 if __name__ == "__main__":
