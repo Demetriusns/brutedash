@@ -1088,16 +1088,20 @@ async function refreshInner(){
   document.getElementById("alertslist").innerHTML = ALERT_GROUPS.length ? ALERT_GROUPS.map((g, gi) => {
     const lead = g.items[0], n = g.items.length;
     const vtxt = VERDICTS[lead.id] ? esc(VERDICTS[lead.id]) : "";
+    // UX M3 (council review 2026-11-29): no raw MITRE badge in this
+    // default view -- a bare T-code means nothing to a home user; the
+    // badge stays in the case timeline (toggleCase), which is the
+    // detail view. The trace id is labelled as a reference number to
+    // quote when asking for help, never the old internal label.
     return `<div class="alert ${esc(g.sev)}"><b>[${SEV_WORDS[g.sev]||esc(g.sev)}] ${esc(g.title)}</b>`
     + (n > 1 ? ` <span class="note">&times;${n}</span>` : "")
     + ` <span class="note">[${esc(lead.status)}]</span>`
-    + (lead.mitre_id ? ` <span class="badge mitre" title="${esc(lead.mitre_name || "")} — tactic: ${esc(lead.mitre_tactic || "")}">${esc(lead.mitre_id)}</span>` : "")
     + (lead.meaning ? `<br><b>What this means:</b> ${esc(lead.meaning)}` : "")
     + (lead.is_normal ? `<br><b>Is this normal?</b> ${esc(lead.is_normal)}` : "")
     + (lead.what_to_do ? `<br><b>What to do:</b> ${esc(lead.what_to_do)}` : "")
     + (lead.note ? `<br><b>Your note:</b> ${esc(lead.note)}` : "")
     + `<br><span class="note">${esc(lead.ts)}${lead.detail ? " -- " + esc(lead.detail) : ""}</span>`
-    + (lead.trace_id ? `<br><span class="note">Follow-up ID: ${esc(lead.trace_id)}</span>` : "")
+    + (lead.trace_id ? `<br><span class="note">Reference number (quote this if you ask for help): ${esc(lead.trace_id)}</span>` : "")
     + (n > 1 ? `<br><button class="btn-sm ghost" onclick="toggleGroup(${gi}, this)">show all ${n}</button>`
       + `<div id="group-${gi}" style="display:none">`
       + g.items.slice(1).map(a=>`<span class="note">${esc(a.ts)}${a.detail ? " -- " + esc(a.detail) : ""}</span><br>`).join("")
@@ -1711,7 +1715,7 @@ async function toggleCase(iid, btn){
         `<p><b>[${esc(sevWords(a.severity))}]</b> ${esc(a.title)}`
         + (a.mitre_id ? ` <span class="badge mitre" title="${esc(a.mitre_name || "")} — tactic: ${esc(a.mitre_tactic || "")}">${esc(a.mitre_id)}</span>` : "")
         + `<br><span class="note">${esc(a.ts)}${a.detail ? " — " + esc(a.detail) : ""}</span>`
-        + (a.trace_id ? `<br><span class="note">Follow-up ID: ${esc(a.trace_id)}</span>` : "")
+        + (a.trace_id ? `<br><span class="note">Reference number (quote this if you ask for help): ${esc(a.trace_id)}</span>` : "")
         + (a.meaning ? `<br><span class="note">${esc(a.meaning)}</span>` : "")
         + (a.what_to_do ? `<br><span class="note">Next step: ${esc(a.what_to_do)}</span>` : "")
         + (a.playbook ? `<br><a href="/playbook/${esc(a.playbook)}">fix-it guide &rarr;</a>` : "")
