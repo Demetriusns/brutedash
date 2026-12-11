@@ -342,9 +342,8 @@ pre{background:#161b22;padding:1em;white-space:pre-wrap} .tag{color:#f85149;font
 
 INDEX_HTML = """<html><head><title>brutedash</title><style>""" + STYLE + """</style></head><body>
 <h1>brutedash &mdash; who tried to break in, in plain English</h1>
-<p>Paste a sign-in log from a computer below (the kind that records failed
-sign-ins), then hit <b>Analyze</b>. The sample log is already filled in
-&mdash; just hit Analyze to see it work.</p>
+<p>The sample log is already filled in &mdash; just hit <b>Analyze</b> to
+see it work. (Got your own sign-in log? Paste it over the sample.)</p>
 <form method="post">
 <textarea name="log" rows="14">{{ sample }}</textarea><br><br>
 <button type="submit">Analyze</button>
@@ -359,7 +358,7 @@ RESULTS_HTML = """<html><head><title>brutedash results</title><style>""" + STYLE
 {% for f in findings %}
 <tr><td>{{ f.ip }}{% if f.detail %}<br><small style="color:#8b949e">{{ f.detail }}</small>{% endif %}</td><td>{{ f.count }}{% if f.count_label %}<br><small style="color:#8b949e">{{ f.count_label }}</small>{% endif %}</td>
 <td class="{{ f.severity|lower }}">{{ sev_words.get(f.severity, f.severity) }}</td>
-<td>{% if f.repeat %}<span class="tag">seen before</span>{% endif %}</td>
+<td>{% if f.repeat %}<span class="tag">seen before &mdash; this address showed up in an earlier scan</span>{% endif %}</td>
 <td><form method="post" action="/brief" style="margin:0">
 <input type="hidden" name="ip" value="{{ f.ip }}">
 <input type="hidden" name="count" value="{{ f.count }}">
@@ -390,9 +389,9 @@ HISTORY_HTML = """<html><head><title>brutedash history</title><style>""" + STYLE
 </body></html>"""
 
 BRIEF_HTML = """<html><head><title>brutedash brief</title><style>""" + STYLE + """</style></head><body>
-<h1>What happened: {{ ip }}</h1>
+<h1>What happened: {{ ip }} (an internet address)</h1>
 <pre>How serious: {{ sev_words.get(brief.severity, brief.severity) }}
-Observed pattern: {{ brief.observed_pattern }}
+What happened: {{ brief.observed_pattern }}
 Recommended actions:
 {% for a in brief.recommended_actions %}- {{ a }}
 {% endfor %}</pre>
