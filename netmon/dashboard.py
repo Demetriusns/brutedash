@@ -428,8 +428,7 @@ NOT encrypted. Anyone on the same network who can watch its traffic
 could read your password as it is sent. Sign in only on a network you
 trust.</p>{% endif %}
 {% if viewer_note %}<p class="note">Viewer sign-in isn't set up on this box --
-use the owner password. (The owner can add a read-only viewer password under
-<code>auth.viewer_password</code> in config.yaml.)</p>{% endif %}
+use the owner password.</p>{% endif %}
 {% if error %}<p class="high">{{ error }}</p>{% endif %}
 <form method="post">
 <input type="password" name="password" autofocus autocomplete="current-password"><br><br>
@@ -717,7 +716,7 @@ it in plain English. It never reads <i>what</i> you send or receive -- only
 <h2>&#128680; What needs your eyes</h2>
 <p class="note">Most urgent first. Show: <select id="alertstatusfilter" onchange="refresh()">
 <option value="all" selected>All</option><option value="new">New</option>
-<option value="acknowledged">Acknowledged</option>
+<option value="acknowledged">Seen</option>
 <option value="dismissed">Dismissed</option></select>
 Urgency: <select id="alertsevfilter" onchange="refresh()">
 <option value="all" selected>All</option><option value="Critical">Act now</option>
@@ -876,12 +875,12 @@ for <input id="maint_hours" type="number" min="1" max="72" value="4" style="widt
 </div></details>
 
 <details class="settings"><summary>Detection rules</summary><div class="inner">
-<p class="note">How useful each detection has been, based on what you've acknowledged or dismissed in the last 30 days.</p>
+<p class="note">How useful each detection has been, based on what you've marked seen or dismissed in the last 30 days.</p>
 <div id="rulehealth"><p class="note">Loading...</p></div>
 </div></details>
 
 <details class="settings"><summary>Never alert me about</summary><div class="inner">
-<p class="note">Things the monitor should never bother you about again. A pattern matches when it appears anywhere in the alert's identifying text -- a hardware address, an IP:port, a domain.</p>
+<p class="note">Things the monitor should never bother you about again. If what you type appears anywhere in an alert -- an address, a device, a website name -- that alert is silenced.</p>
 <div id="allowlist"><p class="note">Loading...</p></div>
 <p class="note">Add:
 <select id="al_kind">
@@ -902,9 +901,9 @@ for <input id="maint_hours" type="number" min="1" max="72" value="4" style="widt
 </div></details>
 
 <details class="settings"><summary>Data retention</summary><div class="inner">
-<p class="note">How long each kind of data is kept. A daily prune deletes expired rows in small batches so the database never locks up. Alerts on open or escalated cases are never pruned. Change the windows in config.yaml under <code>retention</code> (0 disables pruning for that type).</p>
+<p class="note">How long each kind of data is kept. Old records are deleted automatically after the windows below. This button deletes them now. (The automatic cleanup works in small batches so the database never locks up, and alerts on open or escalated cases are never deleted.) Change the windows in config.yaml under <code>retention</code> (0 disables pruning for that type).</p>
 <div id="retention"><p class="note">Loading...</p></div>
-<p><button class="btn-sm owneronly" onclick="pruneNow()">Prune now</button> <span class="note" id="prunemsg"></span></p>
+<p><button class="btn-sm owneronly" onclick="pruneNow()">Delete old data now</button> <span class="note" id="prunemsg"></span></p>
 </div></details>
 
 <details class="settings"><summary>Windows logs</summary><div class="inner">
@@ -1109,7 +1108,7 @@ async function refreshInner(){
     + `<br>${canWrite()
       ? `<button class="btn-sm" title="I've looked at this -- keep the record, stop bugging me" onclick="triageGroup(${gi},'ack')">Mark seen${n > 1 ? " all" : ""}</button>`
         + `<button class="btn-sm ghost" onclick="triageGroup(${gi},'dismiss')">Dismiss${n > 1 ? " all" : ""}</button>`
-        + `<button class="btn-sm ghost" onclick="aiVerdict(${lead.id})">AI verdict</button>`
+        + `<button class="btn-sm ghost" title="Ask the AI for a second opinion on this alert, in plain English" onclick="aiVerdict(${lead.id})">AI verdict</button>`
       : `<span class="note">View-only sign-in: ask the owner to act on this.</span>`}`
     + ` <span class="note" id="verdict-${lead.id}">${vtxt}</span></div>`;
   }).join("") : '<p class="note">No alerts in the last hour. All quiet.</p>';
@@ -1215,7 +1214,7 @@ async function aiVerdict(aid){
   if (r.status === 429) {
     txt = "Slow down -- too many AI verdicts too fast. Try again in a minute.";
   } else {
-    txt = d.unavailable ? d.message : (d.verdict + " \u2014 " + d.reasoning);
+    txt = d.unavailable ? d.message : ("AI second opinion: " + d.verdict + " \u2014 " + d.reasoning);
   }
   VERDICTS[aid] = txt;  // cache so the 5s refresh doesn't wipe it
   const el2 = document.getElementById("verdict-" + aid);
@@ -1530,14 +1529,14 @@ async function loadRuleHealth(){
       }).join("");
   }
   html += d.rules.length ?
-    `<table><tr><th>Rule</th><th>Alerts (30d)</th><th>Acknowledged</th><th>Dismissed</th><th>You agreed</th></tr>` +
+    `<table><tr><th>Rule</th><th>Alerts (30d)</th><th>Seen</th><th>Dismissed</th><th>You agreed</th></tr>` +
     d.rules.map(x=>{
       const prec = x.precision===null ? "--" : (x.precision*100).toFixed(0)+"%";
       const noisy = x.dismissed > 0 && x.fp_note ?
         `<br><span class="note">Why this might be noise: ${esc(x.fp_note)}</span>` : "";
       return `<tr><td>${esc(kindLabel(x.kind))}${noisy}</td><td>${x.total}</td><td>${x.acknowledged}</td><td>${x.dismissed}</td><td>${prec}</td></tr>`;
     }).join("") + `</table>`
-    : '<p class="note">No alert history yet -- rule health appears once alerts have been acknowledged or dismissed.</p>';
+    : '<p class="note">No alert history yet -- rule health appears once alerts have been marked seen or dismissed.</p>';
   document.getElementById("rulehealth").innerHTML = html;
   } catch(e) {
     document.getElementById("rulehealth").innerHTML =
