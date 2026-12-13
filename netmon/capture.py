@@ -47,6 +47,8 @@ SCAN_WINDOW = 120        # seconds of SYN history kept per source
 SCAN_PORT_THRESHOLD = 20  # distinct ports in window -> port scan alert
 SCAN_COOLDOWN = 3600     # don't re-alert the same scanner for an hour
 SNIFF_TIMEOUT = 5        # seconds per sniff() call in run_live's loop
+SNIFF_BACKOFF_START = 5  # first retry delay after a sniff() failure
+SNIFF_BACKOFF_MAX = 30   # cap for the sniff() retry backoff
 # Memory bounds (council review 2026-10-25, robustness C1): the buffers
 # below accumulate between 15s flushes / for the capture's lifetime, and
 # an attacker controls their growth -- a port scan or spoofed-source
@@ -663,10 +665,26 @@ def run_live(interface=None, stop_event=None):
         # monotonic() + timeout, and its select wakes at expiry), so
         # each call returns within SNIFF_TIMEOUT seconds even with
         # zero traffic, and the loop re-checks stop_event.
+        # Council review 2026-12-13 (robustness ROB-2): a sniff() that
+        # RAISES -- a transient Npcap/driver failure on Windows (service
+        # stop, interface removal, sleep/resume, USB Wi-Fi drop) -- must
+        # not kill the capture thread. The pipeline's restart budget
+        # (3/hour) burned in seconds while the driver was still down,
+        # leaving capture blind for the rest of the hour. Log, back off
+        # (interruptible by stop_event), and re-enter the loop; only the
+        # caller's stop ends capture.
+        backoff = SNIFF_BACKOFF_START
         while not stop_event.is_set():
-            sniff(iface=interface, prn=_prn, store=False,
-                  timeout=SNIFF_TIMEOUT,
-                  stop_filter=lambda _p: stop_event.is_set())
+            try:
+                sniff(iface=interface, prn=_prn, store=False,
+                      timeout=SNIFF_TIMEOUT,
+                      stop_filter=lambda _p: stop_event.is_set())
+                backoff = SNIFF_BACKOFF_START
+            except Exception as exc:
+                _log(f"sniff failed: {exc!r}; retrying in {backoff:g}s")
+                if stop_event.wait(backoff):
+                    break
+                backoff = min(backoff * 2, SNIFF_BACKOFF_MAX)
     finally:
         # Stop only OUR flusher (see flush_stop above) -- never the
         # caller's shared event. At real shutdown the caller sets the

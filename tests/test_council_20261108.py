@@ -58,15 +58,39 @@ from helpers import ScratchDbTestCase
 @unittest.skipUnless(capm.HAVE_SCAPY, "run_live needs scapy")
 class RunLiveSharedEventTests(ScratchDbTestCase):
     def test_sniff_failure_leaves_shared_event_clear(self):
+        # SUPERSEDED in part by council 2026-12-13 ROB-2: run_live no
+        # longer raises a sniff() failure out (it retries in-loop with
+        # backoff -- the raise-out contract burned the pipeline's 3
+        # restarts/hour in seconds and left capture blind). What this
+        # test still pins, unchanged: a sniff failure NEVER sets the
+        # caller's shared stop event.
         stop = threading.Event()
+        result = {}
+
+        def _run():
+            result["agg"] = capm.run_live(interface="fake0",
+                                          stop_event=stop)
+
         with mock.patch.object(
                 capm, "sniff",
-                side_effect=RuntimeError("Npcap hiccup")):
-            with self.assertRaises(RuntimeError):
-                capm.run_live(interface="fake0", stop_event=stop)
-        self.assertFalse(stop.is_set())
+                side_effect=RuntimeError("Npcap hiccup")), \
+                mock.patch.object(capm, "SNIFF_BACKOFF_START", 0.01), \
+                mock.patch.object(capm, "SNIFF_BACKOFF_MAX", 0.02):
+            t = threading.Thread(target=_run, daemon=True)
+            t.start()
+            time.sleep(0.3)  # several failed retries happen in-loop
+            self.assertFalse(stop.is_set())  # run_live never set it
+            self.assertTrue(t.is_alive())  # still retrying, not dead
+            stop.set()
+            t.join(timeout=5)
+        self.assertFalse(t.is_alive())
+        self.assertIsNotNone(result.get("agg"))
 
     def test_restart_after_failure_actually_sniffs_again(self):
+        # Council 2026-12-13 ROB-2: recovery now happens INSIDE
+        # run_live (retry with backoff) instead of by raising out to a
+        # bounded pipeline restart; the intent is unchanged -- after a
+        # failure, capture really sniffs again.
         stop = threading.Event()
         calls = []
 
@@ -76,13 +100,12 @@ class RunLiveSharedEventTests(ScratchDbTestCase):
                 raise RuntimeError("Npcap hiccup")
             stop.set()
 
-        with mock.patch.object(capm, "sniff", side_effect=_flaky):
-            with self.assertRaises(RuntimeError):
-                capm.run_live(interface="fake0", stop_event=stop)
-            stop.clear()
+        with mock.patch.object(capm, "sniff", side_effect=_flaky), \
+                mock.patch.object(capm, "SNIFF_BACKOFF_START", 0.01), \
+                mock.patch.object(capm, "SNIFF_BACKOFF_MAX", 0.02):
             agg = capm.run_live(interface="fake0", stop_event=stop)
         self.assertIsNotNone(agg)
-        self.assertEqual(len(calls), 2)  # the restart really captured
+        self.assertEqual(len(calls), 2)  # the retry really captured
 
     def test_clean_shutdown_still_returns_aggregator(self):
         stop = threading.Event()
