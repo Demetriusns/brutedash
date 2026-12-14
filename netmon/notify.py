@@ -20,6 +20,7 @@ import os
 import queue
 import re
 import smtplib
+import ssl
 import sys
 import threading
 import time
@@ -267,7 +268,11 @@ def _send(config, subject, body):
     msg["To"] = config["to"]
     msg.set_content(body)
     with smtplib.SMTP(config["host"], config["port"], timeout=30) as smtp:
-        smtp.starttls()
+        # Verify the mail server's certificate (council 2026-12-14):
+        # starttls() with no context encrypts but never checks the cert,
+        # so any man-in-the-middle cert would be accepted along with the
+        # SMTP login. create_default_context() = CERT_REQUIRED + hostname.
+        smtp.starttls(context=ssl.create_default_context())
         if config["user"]:
             smtp.login(config["user"], config["password"])
         smtp.send_message(msg)

@@ -24,6 +24,7 @@ the --weekly-report CLI with it).
 """
 import os
 import smtplib
+import ssl
 import time
 from datetime import datetime
 from email.message import EmailMessage
@@ -334,7 +335,9 @@ def email_report(text):
         msg.set_content(text)
 
         with smtplib.SMTP(host, port, timeout=20) as s:
-            s.starttls()
+            # Verify the mail server's certificate (council 2026-12-14),
+            # same as notify._send: a bare starttls() never checks it.
+            s.starttls(context=ssl.create_default_context())
             if user and password:
                 s.login(user, password)
             s.send_message(msg)
