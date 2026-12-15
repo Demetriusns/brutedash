@@ -7,7 +7,7 @@ scapy==2.8.0
 # (rule-based fallbacks otherwise)
 openai==3.68.0
 
-PyYAML==6.0.4  # config.yaml parsing (netmon/config.py); 6.0.4 fixes exponential merge-key expansion, adds cp315 wheels
+PyYAML==6.0.5  # config.yaml parsing (netmon/config.py); 6.0.5 fixes 6.0.4 merge-key regressions and limits base-60 int parsing (CVE-2026-142207)
 
 # --- public demo deployment (Render free tier) ---
 gunicorn==27.0.1  # WSGI server for the Render web service; start: gunicorn app:app --bind 0.0.0.0:$PORT
