@@ -383,7 +383,17 @@ def inbound_evidence(ip, service_ports, now=None):
     while we watched, not "provably unreachable".
     """
     now = now if now is not None else time.time()
-    service_ports = {int(p) for p in (service_ports or ())}
+    # Skip corrupt entries instead of raising (council 2026-12-20):
+    # one bad port from a scan finding must not kill this device's
+    # reachability check -- the same per-entry guard the flow-row
+    # loop below and _safe_port() already apply.
+    clean_ports = set()
+    for p in (service_ports or ()):
+        try:
+            clean_ports.add(int(p))
+        except (TypeError, ValueError):
+            continue
+    service_ports = clean_ports
     evidence = []
     if not ip or not service_ports:
         return False, evidence
