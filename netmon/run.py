@@ -164,7 +164,11 @@ def _monitor_loop(stop_event, digest_hours=24, loop_state=None):
         # Threat-intel feeds: detection quality depends on them, so they
         # keep refreshing even under disk pressure. A failed refresh
         # keeps the old rows and backs off -- it never breaks the loop.
-        pipelinem.safe_step("feeds", _feeds)
+        # Council review 2026-12-20 (robustness H2): the feeds step
+        # was the one long step with no timeout -- a wedged feed
+        # refresh stalled every later step in the loop. Same
+        # one-interval deadline as the other long steps.
+        pipelinem.safe_step("feeds", _feeds, timeout=DETECT_INTERVAL)
 
         # Stale-stage self-check: one self-alert per silent stage, quiet
         # again once it recovers.

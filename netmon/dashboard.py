@@ -933,7 +933,7 @@ the monitor flags those for you automatically.</p>
 </div></details>
 </section>
 
-<p><a href="/pcap" class="owneronly">Analyze a pcap file</a><span class="owneronly"> | </span><a href="/ask" class="owneronly">Ask your network</a> | <form action="/logout" method="post" style="display:inline"><button type="submit" class="linkbtn" id="logoutlink" style="display:none">Logout</button></form></p>
+<p><a href="/pcap" class="owneronly">Check a traffic recording</a><span class="owneronly"> | </span><a href="/ask" class="owneronly">Ask your network</a> | <form action="/logout" method="post" style="display:inline"><button type="submit" class="linkbtn" id="logoutlink" style="display:none">Logout</button></form></p>
 
 %%KIND_TITLES%%
 <script>
@@ -2407,12 +2407,15 @@ loadScore(); loadRewindStatus();
 
 PCAP_HTML = """<html><head><title>brutedash -- analyze pcap</title>
 <style>""" + STYLE + """</style></head><body>
-<h1>Analyze a pcap file</h1>
-<p class="note">Upload a .pcap (e.g. exported from Wireshark). It runs through the
-same pipeline: flows, detection rules, and a plain-English AI explanation.</p>
+<h1>Check a recording of network traffic</h1>
+<p class="note">If a helper or another app gave you a traffic recording file,
+upload it here and brutedash will explain it in plain English. You don't need
+this for everyday use -- the live dashboard already watches for you.</p>
+<p class="note">For helpers: the file ends in .pcap, .pcapng, or .cap
+(e.g. exported from Wireshark).</p>
 <form method="post" enctype="multipart/form-data">
 <input type="file" name="pcap" accept=".pcap,.pcapng,.cap"><br><br>
-<button type="submit">Analyze</button>
+<button type="submit">Check this recording</button>
 </form>
 <p><a href="/">Back to live dashboard</a></p>
 </body></html>"""
@@ -4321,9 +4324,14 @@ def pcap():
         return resp
     from . import capture as capm
     from . import explainer as expl
-    with tempfile.NamedTemporaryFile(suffix=".pcap", delete=False) as tmp:
-        f.save(tmp.name)
-        path = tmp.name
+    # Council review 2026-12-20 (robustness M1): close the temp file
+    # BEFORE f.save() re-opens its path -- on Windows a still-open
+    # NamedTemporaryFile cannot be re-opened, so every upload failed
+    # there with PermissionError. Mirror the scratch-DB pattern below.
+    tmp = tempfile.NamedTemporaryFile(suffix=".pcap", delete=False)
+    tmp.close()
+    path = tmp.name
+    f.save(path)
     # B2: a diagnostic upload must never write production tables or send
     # real emails. Analyze against an isolated scratch DB with the notify
     # hook paused -- this thread only; the live monitor is unaffected.

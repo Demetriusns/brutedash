@@ -59,6 +59,7 @@ SNIFF_BACKOFF_MAX = 30   # cap for the sniff() retry backoff
 # detection on traffic already tracked is unaffected).
 MAX_FLOWS = 100_000        # distinct 5-tuples buffered between flushes
 MAX_DNS_BUF = 10_000       # DNS observations buffered between flushes
+MAX_ARP_BUF = 10_000       # ARP observations buffered between flushes
 SCAN_MAX_SOURCES = 10_000  # distinct SYN sources tracked at once
 
 
@@ -74,10 +75,12 @@ def get_local_ips():
     """IP addresses belonging to this machine (used for direction)."""
     ips = {"127.0.0.1", "::1"}
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))  # no traffic sent; just picks the route
-        ips.add(s.getsockname()[0])
-        s.close()
+        # Council review 2026-12-20 (robustness L2): the socket used to
+        # leak when connect()/getsockname() raised -- close() sat after
+        # them in the try. The context manager closes on every path.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))  # no traffic; just picks the route
+            ips.add(s.getsockname()[0])
     except Exception:
         pass
     try:
@@ -164,11 +167,19 @@ class ScanTracker:
             # one) so a spoofed-source flood cannot grow this dict
             # without bound; evictions are counted, not silent.
             if len(self.history) > SCAN_MAX_SOURCES:
+                # Council review 2026-12-20 (robustness H1): evict
+                # down to 90% of the cap in ONE sort, not by the
+                # excess (usually 1). Sorting ~10k sources on every
+                # packet past the cap cost ~12 ms/packet and starved
+                # capture during the exact spoofed-source flood the
+                # cap exists for; hysteresis makes the sort amortized.
                 by_age = sorted(
                     (max(t for t, _p in h), src)
                     for src, h in self.history.items()
                     if src != src_ip and h)
-                excess = len(self.history) - SCAN_MAX_SOURCES
+                evict_target = (SCAN_MAX_SOURCES
+                                - max(1, SCAN_MAX_SOURCES // 10))
+                excess = len(self.history) - evict_target
                 for _newest, src in by_age[:excess]:
                     del self.history[src]
                     self.sources_dropped += 1
@@ -228,6 +239,7 @@ class FlowAggregator:
         self.dns_buf = []   # [(ts, src_ip, name, qtype)]
         self.dns_dropped = 0  # DNS rows dropped at MAX_DNS_BUF (C1)
         self.arp_buf = []   # [(ts, ip, mac)]
+        self.arp_dropped = 0  # ARP rows dropped at MAX_ARP_BUF
         self.hostname_buf = []  # [(ts, mac, ip, hostname, source)]
         self.ttl_map = {}   # ip -> (ttl, ts); bounded below
         self.gateway_ip = None  # default gateway from DHCP option 3
@@ -507,7 +519,14 @@ class FlowAggregator:
                         # Bound memory on busy networks; already-buffered
                         # pairs will simply be recorded again.
                         self._mac_seen = {pair}
-                    self.arp_buf.append((ts, src, mac))
+                    # Council review 2026-12-20 (robustness M2):
+                    # arp_buf was the one capture buffer with no cap --
+                    # a spoofed-MAC flood grew it at packet rate
+                    # between flushes. Cap it like dns_buf, counted.
+                    if len(self.arp_buf) < MAX_ARP_BUF:
+                        self.arp_buf.append((ts, src, mac))
+                    else:
+                        self.arp_dropped += 1
 
     def flush(self):
         """Write accumulated buckets to SQLite, reset counters.
@@ -533,13 +552,15 @@ class FlowAggregator:
             gateway_ip = self.gateway_ip
             flows_dropped, self.flows_dropped = self.flows_dropped, 0
             dns_dropped, self.dns_dropped = self.dns_dropped, 0
-        if flows_dropped or dns_dropped:
+            arp_dropped, self.arp_dropped = self.arp_dropped, 0
+        if flows_dropped or dns_dropped or arp_dropped:
             # C1 caps bit since the last flush: say so once per flush,
             # never silently (the sensor is under exactly the flood
             # these caps exist for, and the owner should know detail
             # was shed to keep the monitor alive).
             _log(f"flush: memory caps shed {flows_dropped} new flows"
-                 f" and {dns_dropped} DNS rows since the last flush")
+                 f", {dns_dropped} DNS rows and {arp_dropped} ARP rows"
+                 f" since the last flush")
         # Each buffer writes in its own guard (2026-10-18 robustness
         # R3): the buffers are already detached above, so one failed
         # insert used to discard every later buffer silently. Now a

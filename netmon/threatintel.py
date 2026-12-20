@@ -84,6 +84,7 @@ _ABUSEIPDB_CHECK_URL = "https://api.abuseipdb.com/api/v2/check"
 
 MAX_FEED_BYTES = 5_000_000   # unbounded downloads are a disk/memory DoS
 FETCH_TIMEOUT_S = 30
+FETCH_DEADLINE_S = 60  # total wall-clock cap per feed download (2026-12-20)
 FEED_REFRESH_HOURS = 12      # how often the monitor loop refreshes feeds
 
 # AbuseIPDB free tier: 1,000 lookups/day. The dashboard cache (24h per IP)
@@ -114,12 +115,19 @@ def _fetch_url(url):
         raise ValueError(f"refusing to fetch non-feed host: {host!r}")
     req = Request(url, headers={"User-Agent": "brutedash-threatintel/1.0"})
     chunks, total = [], 0
+    # Council review 2026-12-20 (robustness H2): FETCH_TIMEOUT_S is a
+    # per-socket-operation timeout, so a host drip-feeding a few KB
+    # every <30s kept every read "in time" while the download ran
+    # effectively unbounded. Enforce a total wall-clock deadline.
+    started = time.monotonic()
     with urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
         final_host = (urlparse(resp.geturl()).hostname or "").lower()
         if final_host not in _FEED_HOSTS:
             raise ValueError(
                 f"feed redirected to non-feed host: {final_host!r}")
         while True:
+            if time.monotonic() - started > FETCH_DEADLINE_S:
+                raise ValueError("feed download exceeded total deadline")
             data = resp.read(65536)
             if not data:
                 break

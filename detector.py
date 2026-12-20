@@ -790,8 +790,14 @@ def detect_cadence(log_path, events=None):
                            f" walked, not one person mistyping"),
             })
         # Duplicate attempts: same user, same second, one IP.
+        # Council review 2026-12-20 (robustness L1): skip unparsed
+        # (empty) usernames, mirroring the enumeration rule above --
+        # log lines with no user token otherwise fired a finding
+        # naming '' as the account under attack.
         dup_counts = {}
         for t, user in pairs:
+            if not user:
+                continue
             key = (user, int(t))
             dup_counts[key] = dup_counts.get(key, 0) + 1
         worst_dup = max(dup_counts.items(), key=lambda kv: kv[1],
