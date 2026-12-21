@@ -33,6 +33,7 @@ import json
 import os
 import re
 import socket
+import sys
 import threading
 import time
 from urllib.parse import urlparse, quote
@@ -97,6 +98,14 @@ _RDNS_CACHE_S = 7 * 86400
 # lookup is not a definitive "no PTR record" -- cache those for only
 # 10 minutes (mirroring ipintel's negative-cache TTL), not 7 days.
 _RDNS_NEG_CACHE_S = 10 * 60
+# Council review 2026-12-20 (robustness M3): reverse_dns() spawns one
+# thread per uncached IP and stops waiting after 3s, but a blocked
+# gethostbyaddr keeps its thread alive -- on a dead resolver, a page
+# over many external IPs accumulated threads without bound. Cap the
+# in-flight lookups; saturated calls return "" (the timeout outcome)
+# and take the short negative cache instead of spawning another.
+_RDNS_MAX_INFLIGHT = 4
+_rdns_slots = threading.BoundedSemaphore(_RDNS_MAX_INFLIGHT)
 
 _refresh_lock = threading.Lock()
 
@@ -450,6 +459,20 @@ def reverse_dns(ip):
                 return data.get("name") or ""
         except Exception:
             pass
+    if not _rdns_slots.acquire(blocking=False):
+        # All lookup slots are busy (a slow/dead resolver is the usual
+        # cause). Spawning another thread is how the unbounded pile-up
+        # happened; take the negative cache so this IP is not retried
+        # for _RDNS_NEG_CACHE_S, and say so once on stderr.
+        print(f"netmon threatintel: reverse_dns skipped for {ip}: "
+              f"{_RDNS_MAX_INFLIGHT} lookups already in flight",
+              file=sys.stderr)
+        try:
+            dbm.set_meta(ck, json.dumps(
+                {"ts": time.time(), "name": "", "neg": True}))
+        except Exception:
+            pass
+        return ""
     box = {}
 
     def _go():
@@ -457,6 +480,8 @@ def reverse_dns(ip):
             box["name"] = socket.gethostbyaddr(ip)[0]
         except Exception:
             pass
+        finally:
+            _rdns_slots.release()
 
     t = threading.Thread(target=_go, daemon=True)
     t.start()

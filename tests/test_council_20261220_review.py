@@ -25,6 +25,11 @@ from netmon import capture as capm
 from netmon import threatintel as tim
 from detector import detect_cadence
 
+try:
+    from netmon import dashboard as dashm
+except Exception:
+    dashm = None
+
 
 class ScanTrackerHysteresisTests(unittest.TestCase):
     def test_eviction_amortizes_to_target(self):
@@ -45,6 +50,8 @@ class ScanTrackerHysteresisTests(unittest.TestCase):
                          capm.SCAN_MAX_SOURCES + 1 - target)
 
 
+@unittest.skipUnless(capm.HAVE_SCAPY,
+                     "handle() needs scapy packet layers")
 class ArpBufCapTests(unittest.TestCase):
     def test_arp_buf_capped_and_counted(self):
         from scapy.all import Ether, IP, TCP
@@ -128,13 +135,13 @@ class DuplicateEmptyUserTests(unittest.TestCase):
                          [f["kind"] for f in out])
 
 
+@unittest.skipUnless(dashm is not None, "dashboard module unavailable")
 class PcapUploadTempfileTests(unittest.TestCase):
     def test_pcap_source_closes_temp_before_save(self):
         # Windows regression guard: the upload handler must not call
         # f.save() on a still-open NamedTemporaryFile handle.
         import inspect
-        from netmon import dashboard
-        src = inspect.getsource(dashboard.pcap)
+        src = inspect.getsource(dashm.pcap)
         self.assertIn("tmp.close()", src)
         self.assertLess(src.index("tmp.close()"),
                         src.index("f.save(path)"))
