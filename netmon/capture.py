@@ -99,6 +99,13 @@ def whole_network_mode():
     return cfgm.whole_network_enabled()
 
 
+# RFC1918 private networks -- the only ranges a home LAN can live in.
+# Deliberately explicit (not ip.is_private, whose meaning shifts
+# across Python versions for shared/reserved space).
+_RFC1918_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
 def lan_subnet():
     """The LAN subnet for whole-network mode.
 
@@ -112,14 +119,30 @@ def lan_subnet():
             return ipaddress.ip_network(override, strict=False)
         except ValueError:
             pass
+    # Council review 2026-12-22 (robustness, lan_subnet VPN pick):
+    # get_local_ips() returns a set, so the old first-match loop picked
+    # whichever address the process's hash order surfaced -- on a box
+    # with a VPN/tunnel address (Tailscale CGNAT 100.64/10, reproduced
+    # today: the tunnel /24 won in 5 of 8 hash seeds over the real LAN)
+    # whole-network mode classified tunnel peers as LAN devices and
+    # missed the real LAN, nondeterministically per process start.
+    # Only RFC1918 addresses can be the LAN; sort numerically so the
+    # pick is deterministic, and return None (Aggregator already
+    # guards for it) when no LAN address exists instead of inventing
+    # a /24 around a CGNAT, link-local, or public address.
+    candidates = []
     for ip in get_local_ips():
-        if "." not in ip or ip.startswith("127."):
+        if "." not in ip:
             continue
         try:
-            return ipaddress.ip_network(f"{ip}/24", strict=False)
+            addr = ipaddress.ip_address(ip)
         except ValueError:
             continue
-    return None
+        if any(addr in net for net in _RFC1918_NETS):
+            candidates.append(addr)
+    if not candidates:
+        return None
+    return ipaddress.ip_network(f"{min(candidates)}/24", strict=False)
 
 
 class ScanTracker:
