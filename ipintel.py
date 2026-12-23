@@ -38,6 +38,15 @@ CACHE_TTL = 24 * 3600  # seconds
 # "unknown") -- so the read path can tell it apart from a real result.
 NEGATIVE_CACHE_TTL = 10 * 60  # seconds
 MAX_RESPONSE_BYTES = 64 * 1024  # a legit reply is a few hundred bytes
+FETCH_TIMEOUT_S = 5  # per-socket-operation timeout for _fetch
+# Council review 2026-12-23 (robustness, drip-feed): FETCH_TIMEOUT_S is
+# per-socket-operation, so a host drip-feeding a byte every <5s kept
+# every read "in time" while the single read(MAX+1) blocked unbounded
+# (head reproduction: local drip server, still blocked after 9s).
+# _fetch now reads in chunks against a total wall-clock deadline --
+# the same fix threatintel._fetch_url got on 2026-12-20 (H2).
+FETCH_DEADLINE_S = 10  # total wall-clock cap per _fetch (2x per-op)
+_FETCH_CHUNK = 16 * 1024
 
 
 def _db():
@@ -64,11 +73,36 @@ def _db():
 def _fetch(ip):
     req = urllib.request.Request(API_URL.format(ip=ip),
                                  headers={"User-Agent": "brutedash/1.0"})
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    started = time.monotonic()
+    with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT_S) as resp:
         # M3 (security, 2026-10-20): never read an unbounded body into
         # memory -- read one byte past the cap so an over-cap reply is
-        # detected and dropped instead of parsed.
-        raw = resp.read(MAX_RESPONSE_BYTES + 1)
+        # detected and dropped instead of parsed. Chunked (2026-12-23)
+        # so the total deadline above is checked between reads; a
+        # short read is EOF (http.client read(n) returns fewer than n
+        # bytes only at end of body).
+        chunks, total = [], 0
+        # read1 (at most one raw socket read per call) is essential:
+        # plain read(n) blocks until n bytes or EOF, so a drip-feed
+        # would stall INSIDE one read and the deadline check between
+        # reads would never fire. read1 returns whatever arrived, so
+        # the loop re-checks the deadline after every packet. A short
+        # read1 is NOT EOF -- only an empty one is. Fallback for
+        # response objects without read1: plain read, where a short
+        # read does mean EOF.
+        read1 = getattr(resp, "read1", None)
+        while total <= MAX_RESPONSE_BYTES:
+            if time.monotonic() - started > FETCH_DEADLINE_S:
+                raise ValueError("ipintel fetch exceeded total deadline")
+            want = min(_FETCH_CHUNK, MAX_RESPONSE_BYTES + 1 - total)
+            data = read1(want) if read1 is not None else resp.read(want)
+            if not data:
+                break
+            chunks.append(data)
+            total += len(data)
+            if read1 is None and len(data) < want:
+                break
+        raw = b"".join(chunks)
     if len(raw) > MAX_RESPONSE_BYTES:
         return {}
     data = json.loads(raw.decode("utf-8"))

@@ -227,7 +227,13 @@ class TestIpIntelFetchCap(unittest.TestCase):
         # absent rather than being invented as False.
         self.assertNotIn("proxy", intel)
         self.assertNotIn("hosting", intel)
-        self.assertEqual(resp.read_sizes, [ipintel.MAX_RESPONSE_BYTES + 1])
+        # 2026-12-23: _fetch reads in chunks against a total deadline
+        # (see test_council_20261223); every individual read stays
+        # bounded by the cap and the reads stop at the small body.
+        self.assertTrue(resp.read_sizes)
+        self.assertTrue(all(
+            0 < s <= ipintel.MAX_RESPONSE_BYTES + 1
+            for s in resp.read_sizes))
 
     def test_over_cap_reply_dropped(self):
         big = json.dumps({

@@ -107,6 +107,16 @@ _RDNS_NEG_CACHE_S = 10 * 60
 _RDNS_MAX_INFLIGHT = 4
 _rdns_slots = threading.BoundedSemaphore(_RDNS_MAX_INFLIGHT)
 
+# Council review 2026-12-23 (robustness, drip-feed): _abuseipdb_check's
+# urlopen timeout=15 is per-socket-operation and its body was read in a
+# single read() -- the same drip-feed shape ipintel._fetch had. Chunked
+# reads against this total wall-clock deadline (2x the per-op timeout);
+# a deadline breach raises and the caller returns None, as for any
+# other AbuseIPDB failure.
+_ABUSEIPDB_DEADLINE_S = 30
+_ABUSEIPDB_READ_CAP = 65536
+_ABUSEIPDB_CHUNK = 16 * 1024
+
 _refresh_lock = threading.Lock()
 
 
@@ -411,8 +421,29 @@ def _abuseipdb_check(ip):
         req = Request(url, headers={"Key": key,
                                     "Accept": "application/json",
                                     "User-Agent": "brutedash-threatintel/1.0"})
+        started = time.monotonic()
         with urlopen(req, timeout=15) as resp:
-            payload = json.loads(resp.read(65536).decode("utf-8", "replace"))
+            chunks, total = [], 0
+            # read1, not read: read(n) blocks until n bytes or EOF, so
+            # the deadline check would never fire inside a drip-feed
+            # (see ipintel._fetch, 2026-12-23). read1 returns after one
+            # raw socket read; only an empty read1 is EOF. Fallback for
+            # objects without read1: plain read, short read = EOF.
+            read1 = getattr(resp, "read1", None)
+            while total < _ABUSEIPDB_READ_CAP:
+                if time.monotonic() - started > _ABUSEIPDB_DEADLINE_S:
+                    raise ValueError("abuseipdb fetch exceeded total"
+                                     " deadline")
+                want = min(_ABUSEIPDB_CHUNK, _ABUSEIPDB_READ_CAP - total)
+                data = read1(want) if read1 is not None else resp.read(want)
+                if not data:
+                    break
+                chunks.append(data)
+                total += len(data)
+                if read1 is None and len(data) < want:
+                    break
+            payload = json.loads(
+                b"".join(chunks).decode("utf-8", "replace"))
         d = (payload or {}).get("data") or {}
         result = {
             "score": d.get("abuseConfidenceScore"),
