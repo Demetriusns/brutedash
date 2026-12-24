@@ -144,10 +144,20 @@ def _fetch_url(url):
         if final_host not in _FEED_HOSTS:
             raise ValueError(
                 f"feed redirected to non-feed host: {final_host!r}")
+        # read1, not read: read(n) blocks until n bytes or EOF, so the
+        # deadline check above would never fire while one read(65536)
+        # accumulated a slow drip (1 byte every <FETCH_TIMEOUT_S keeps
+        # every socket op "in time"). read1 returns after one raw
+        # socket read; only an empty read1 is EOF. urlopen's
+        # HTTPResponse has read1 (verified live 2026-12-24); the
+        # fallback for objects without it is plain read (an empty
+        # read ends the loop). Same pattern as _abuseipdb_check
+        # below and ipintel._fetch (both 2026-12-23).
+        read1 = getattr(resp, "read1", None)
         while True:
             if time.monotonic() - started > FETCH_DEADLINE_S:
                 raise ValueError("feed download exceeded total deadline")
-            data = resp.read(65536)
+            data = read1(65536) if read1 is not None else resp.read(65536)
             if not data:
                 break
             total += len(data)
