@@ -106,6 +106,7 @@ class Watchdog(threading.Thread):
         self.targets = targets or []
         self.interval = interval
         self.status = {}          # target -> {"up": bool, "since": ts}
+        self.last_cycle = 0.0     # time.time() of the last completed cycle
         self._fail_counts = {}
         self._outage_ids = {}
         self._stop_event = threading.Event()
@@ -139,44 +140,63 @@ class Watchdog(threading.Thread):
             thread_name_prefix="watchdog-ping")
         try:
             while not self._stop_event.wait(self.interval):
-                now = time.time()
-                pairs = [self._split(t) for t in self.targets]
-                results = pool.map(lambda lh: (lh[0], ping_once(lh[1])),
-                                   pairs)
-                for label, ok in results:
-                    if ok:
-                        self._fail_counts[label] = 0
-                        if not self.status[label]["up"]:
-                            oid = self._outage_ids.get(label)
-                            if oid:
-                                try:
-                                    dbm.end_outage(oid, now)
-                                except Exception as exc:
-                                    # Council review (robustness, 2026-10-11):
-                                    # a DB hiccup here used to escape run()
-                                    # and kill the watchdog thread forever.
-                                    # Keep pinging instead; the outage row
-                                    # is retried next pass (oid kept).
-                                    _log(f"end_outage({oid}) failed: {exc!r}")
-                                    continue
-                            self._outage_ids.pop(label, None)
-                            self.status[label] = {"up": True, "since": now}
-                    else:
-                        self._fail_counts[label] += 1
-                        if (self._fail_counts[label] >= CONSECUTIVE_FAILS
-                                and self.status[label]["up"]):
-                            try:
-                                oid = dbm.start_outage(label, now)
-                            except Exception as exc:
-                                # Same as above: log, keep pinging, retry
-                                # the bookkeeping next pass. Never let a
-                                # database write kill the watchdog thread.
-                                _log(f"start_outage({label}) failed: {exc!r}")
-                                continue
-                            self.status[label] = {"up": False, "since": now}
-                            self._outage_ids[label] = oid
+                # Council review 2026-12-26 (robustness, watchdog thread
+                # death): one cycle runs inside a guard. The DB calls
+                # below have had their own guards since 2026-10-11, but
+                # any other unexpected cycle error (the pool.map result
+                # iterator re-raising a worker error, executor trouble,
+                # future bookkeeping) escaped run() and killed this
+                # thread forever -- while the dashboard kept rendering
+                # the last current() status as if live, and run.py
+                # restarted only the capture thread. Now: log one line,
+                # stamp the cycle, keep pinging. run.py also supervises
+                # this thread via pipeline.ensure_watchdog as a second
+                # net.
+                try:
+                    self._cycle(pool)
+                except Exception as exc:
+                    _log(f"watchdog cycle failed: {exc!r}")
+                self.last_cycle = time.time()
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+
+    def _cycle(self, pool):
+        """One ping cycle: concurrent pings, sequential state machine."""
+        now = time.time()
+        pairs = [self._split(t) for t in self.targets]
+        results = pool.map(lambda lh: (lh[0], ping_once(lh[1])), pairs)
+        for label, ok in results:
+            if ok:
+                self._fail_counts[label] = 0
+                if not self.status[label]["up"]:
+                    oid = self._outage_ids.get(label)
+                    if oid:
+                        try:
+                            dbm.end_outage(oid, now)
+                        except Exception as exc:
+                            # Council review (robustness, 2026-10-11):
+                            # a DB hiccup here used to escape run()
+                            # and kill the watchdog thread forever.
+                            # Keep pinging instead; the outage row
+                            # is retried next pass (oid kept).
+                            _log(f"end_outage({oid}) failed: {exc!r}")
+                            continue
+                    self._outage_ids.pop(label, None)
+                    self.status[label] = {"up": True, "since": now}
+            else:
+                self._fail_counts[label] += 1
+                if (self._fail_counts[label] >= CONSECUTIVE_FAILS
+                        and self.status[label]["up"]):
+                    try:
+                        oid = dbm.start_outage(label, now)
+                    except Exception as exc:
+                        # Same as above: log, keep pinging, retry
+                        # the bookkeeping next pass. Never let a
+                        # database write kill the watchdog thread.
+                        _log(f"start_outage({label}) failed: {exc!r}")
+                        continue
+                    self.status[label] = {"up": False, "since": now}
+                    self._outage_ids[label] = oid
 
     def current(self):
         """Snapshot for the dashboard: {label: {up, since}}."""

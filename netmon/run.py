@@ -50,10 +50,12 @@ def _monitor_loop(stop_event, digest_hours=24, loop_state=None):
         stage silent too long raises one self-alert.
 
     loop_state: {"capture": {"state","is_alive","start"} or None,
+                 "watchdog": {"state","is_alive","start"} or None,
                  "capture_expected": bool, "disk_min_free_mb": float}.
     """
     from . import pipeline as pipelinem
     loop_state = loop_state or {}
+    watchdog_ctl = loop_state.get("watchdog")
     capture_ctl = loop_state.get("capture")
     capture_expected = loop_state.get("capture_expected", True)
     disk_min_free_mb = loop_state.get("disk_min_free_mb",
@@ -133,6 +135,16 @@ def _monitor_loop(stop_event, digest_hours=24, loop_state=None):
     while not stop_event.wait(DETECT_INTERVAL):
         now = time.time()
         pipelinem.note_loop_tick(now)
+
+        # Ping watchdog: restart a dead watchdog thread (bounded;
+        # pipeline.ensure_watchdog). Its own cycles are guarded in
+        # watchdog.run(), so this fires only if the thread still dies.
+        if watchdog_ctl is not None:
+            pipelinem.safe_step("watchdog-watchdog",
+                                pipelinem.ensure_watchdog,
+                                watchdog_ctl["state"],
+                                watchdog_ctl["is_alive"],
+                                watchdog_ctl["start"])
 
         # Front door: restart a dead capture thread (bounded; the
         # stale-capture watermark raises the self-alert past that).
@@ -408,6 +420,21 @@ def main():
     watchdog.start()
     dash.watchdog = watchdog  # dashboard reads live status from here
 
+    # Council review 2026-12-26 (robustness, watchdog thread death):
+    # the monitor loop supervises the watchdog like the capture thread
+    # (pipeline.ensure_watchdog, bounded restarts). A restart builds a
+    # fresh Watchdog on the original targets and reattaches it to the
+    # dashboard; a Thread object itself can never be restarted.
+    watchdog_targets = list(watchdog.targets)
+    watchdog_state = {"thread": watchdog, "restarts": [],
+                      "gave_up": False}
+
+    def _start_watchdog():
+        w = Watchdog(targets=list(watchdog_targets))
+        w.start()
+        dash.watchdog = w
+        return w
+
     # Pipeline robustness (batch 14): the monitor loop watches the
     # capture thread (bounded restarts), tracks per-stage watermarks,
     # and pauses non-essential writes when the disk is nearly full.
@@ -439,6 +466,12 @@ def main():
     loop_state = {
         "disk_min_free_mb": disk_min_free_mb,
         "capture_expected": capture_wanted,
+        "watchdog": {
+            "state": watchdog_state,
+            "is_alive": lambda: (watchdog_state["thread"] is not None
+                                 and watchdog_state["thread"].is_alive()),
+            "start": _start_watchdog,
+        },
         "capture": ({
             "state": capture_state,
             "is_alive": lambda: (capture_state["thread"] is not None

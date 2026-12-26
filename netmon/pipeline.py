@@ -758,6 +758,70 @@ def ensure_capture(state, is_alive, start, now=None,
         return "gave_up"
 
 
+# --- watchdog supervision ------------------------------------------------------
+# Council review 2026-12-26 (robustness, watchdog thread death): the
+# capture thread has had bounded-restart supervision since batch 14,
+# but the ping Watchdog had none -- if its thread died, outage logging
+# stopped for the rest of the run and the dashboard kept rendering the
+# last status as if live. Same contract as ensure_capture, separate
+# counters so the two workers never share a restart budget.
+
+WATCHDOG_MAX_RESTARTS = 3      # per window, then give up quietly
+WATCHDOG_RESTART_WINDOW_S = 3600
+
+
+def ensure_watchdog(state, is_alive, start, now=None,
+                    max_restarts=WATCHDOG_MAX_RESTARTS,
+                    window_s=WATCHDOG_RESTART_WINDOW_S):
+    """Keep the ping watchdog alive.
+
+    state: mutable dict (keys: thread, restarts, gave_up), owned by the
+      caller (run.py).
+    is_alive: () -> bool. start: () -> new watchdog (stored in
+      state["thread"]).
+    Returns "ok" | "restarted" | "gave_up". Never raises.
+    """
+    now = now if now is not None else time.time()
+    try:
+        try:
+            alive = bool(is_alive())
+        except Exception:
+            alive = False
+        if alive:
+            return "ok"
+        restarts = [t for t in state.get("restarts", [])
+                    if now - t < window_s]
+        state["restarts"] = restarts
+        if not restarts:
+            # The window slid clear: whatever killed it last hour is
+            # over, allow fresh attempts.
+            state["gave_up"] = False
+        if state.get("gave_up"):
+            return "gave_up"
+        if len(restarts) >= max_restarts:
+            state["gave_up"] = True
+            _log(f"watchdog thread dead; {max_restarts} restarts in"
+                 f" the last hour already -- giving up (dashboard"
+                 f" connectivity status will go stale)")
+            return "gave_up"
+        try:
+            state["thread"] = start()
+        except Exception as exc:
+            restarts.append(now)
+            state["restarts"] = restarts
+            _log(f"watchdog restart failed: {exc!r}")
+            if len(restarts) >= max_restarts:
+                state["gave_up"] = True
+            return "gave_up" if state.get("gave_up") else "restarted"
+        restarts.append(now)
+        state["restarts"] = restarts
+        _log("watchdog thread restarted")
+        return "restarted"
+    except Exception as exc:
+        _log(f"ensure_watchdog failed: {exc!r}")
+        return "gave_up"
+
+
 # --- safe_step -------------------------------------------------------------------------
 # One pipeline step that must never kill the monitor loop. Replaces the
 # bare `except: pass` blocks: the failure is logged (one line), the loop
