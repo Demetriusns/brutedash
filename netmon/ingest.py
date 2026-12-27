@@ -982,12 +982,32 @@ def run_ingest():
                 state = dbm.ingest_state_get(path) or {}
                 mtime = os.path.getmtime(path)
                 try:
-                    ino = os.stat(path).st_ino
+                    _st = os.stat(path)
+                    ino = _st.st_ino
+                    size = _st.st_size
                 except OSError:
                     ino = None
+                    size = None
                 ext = os.path.splitext(path)[1].lower()
                 if ext == ".xml":
-                    if state.get("mtime") == mtime:
+                    # Robustness ROB-6: the skip key is mtime AND size
+                    # AND inode, not mtime alone. A re-export/copy that
+                    # preserves timestamps (robocopy, cp -p, archive
+                    # extraction) under the same name used to match on
+                    # mtime and be skipped forever -- its newer events
+                    # were never ingested. A stored None (pre-migration
+                    # row) counts as a match for that field, mirroring
+                    # the .log branch's inode tolerance; the row is
+                    # rewritten with the full key after the pass.
+                    # Re-parsing is safe: since_ts below keeps it
+                    # incremental, so unchanged content inserts nothing.
+                    if (state.get("mtime") == mtime
+                            and (state.get("size") is None
+                                 or size is None
+                                 or state.get("size") == size)
+                            and (state.get("inode") is None
+                                 or ino is None
+                                 or state.get("inode") == ino)):
                         continue  # unchanged export
                     # Robustness M5: stream the export into the DB in
                     # bounded batches -- a 50 MB export never becomes a
@@ -1018,7 +1038,7 @@ def run_ingest():
                 if events:
                     dbm.insert_host_events(events)
                     summary["events"] += len(events)
-                dbm.ingest_state_set(path, mtime, new_offset, ino)
+                dbm.ingest_state_set(path, mtime, new_offset, ino, size)
             except OSError as exc:
                 summary["files_skipped"] += 1
                 try:

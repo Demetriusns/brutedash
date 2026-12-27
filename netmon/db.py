@@ -292,7 +292,8 @@ CREATE TABLE IF NOT EXISTS ingest_state(
     mtime REAL,
     offset INTEGER,
     last_run_ts REAL,
-    inode INTEGER
+    inode INTEGER,
+    size INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS meta(
@@ -567,6 +568,8 @@ def _connect_raw(path=None):
             "PRAGMA table_info(ingest_state)")}
         if "inode" not in istate_cols:
             conn.execute("ALTER TABLE ingest_state ADD COLUMN inode INTEGER")
+        if "size" not in istate_cols:
+            conn.execute("ALTER TABLE ingest_state ADD COLUMN size INTEGER")
     except Exception:
         pass  # ingest progress is bookkeeping; never break startup over it
     # Phase 3.5: MITRE ATT&CK tags on alerts. Backfill existing rows from
@@ -2966,43 +2969,65 @@ def ingest_state_get(path):
         conn = _db()
         try:
             row = conn.execute(
-                "SELECT mtime, offset, last_run_ts, inode FROM ingest_state"
-                " WHERE path=?", (path,)).fetchone()
+                "SELECT mtime, offset, last_run_ts, inode, size"
+                " FROM ingest_state WHERE path=?", (path,)).fetchone()
         except Exception:
-            # Pre-migration database: the inode column may not exist yet.
-            row = conn.execute(
-                "SELECT mtime, offset, last_run_ts FROM ingest_state"
-                " WHERE path=?", (path,)).fetchone()
-            if not row:
-                return None
-            return {"mtime": row[0], "offset": row[1],
-                    "last_run_ts": row[2], "inode": None}
+            # Pre-migration database: the inode/size columns may not
+            # exist yet.
+            try:
+                row = conn.execute(
+                    "SELECT mtime, offset, last_run_ts, inode"
+                    " FROM ingest_state WHERE path=?", (path,)).fetchone()
+                if not row:
+                    return None
+                return {"mtime": row[0], "offset": row[1],
+                        "last_run_ts": row[2], "inode": row[3],
+                        "size": None}
+            except Exception:
+                row = conn.execute(
+                    "SELECT mtime, offset, last_run_ts FROM ingest_state"
+                    " WHERE path=?", (path,)).fetchone()
+                if not row:
+                    return None
+                return {"mtime": row[0], "offset": row[1],
+                        "last_run_ts": row[2], "inode": None, "size": None}
     if not row:
         return None
     return {"mtime": row[0], "offset": row[1], "last_run_ts": row[2],
-            "inode": row[3]}
+            "inode": row[3], "size": row[4]}
 
 
-def ingest_state_set(path, mtime, offset, inode=None):
+def ingest_state_set(path, mtime, offset, inode=None, size=None):
     import time as _t
     with _lock:
         conn = _db()
         try:
             conn.execute(
                 "INSERT INTO ingest_state (path, mtime, offset, last_run_ts,"
-                " inode) VALUES (?,?,?,?,?)"
+                " inode, size) VALUES (?,?,?,?,?,?)"
                 " ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,"
                 " offset=excluded.offset, last_run_ts=excluded.last_run_ts,"
-                " inode=excluded.inode",
-                (path, mtime, offset, _t.time(), inode))
+                " inode=excluded.inode, size=excluded.size",
+                (path, mtime, offset, _t.time(), inode, size))
         except Exception:
-            # Pre-migration database: fall back to the old column set.
-            conn.execute(
-                "INSERT INTO ingest_state (path, mtime, offset, last_run_ts)"
-                " VALUES (?,?,?,?)"
-                " ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,"
-                " offset=excluded.offset, last_run_ts=excluded.last_run_ts",
-                (path, mtime, offset, _t.time()))
+            # Pre-migration database: fall back to the older column sets.
+            try:
+                conn.execute(
+                    "INSERT INTO ingest_state (path, mtime, offset,"
+                    " last_run_ts, inode) VALUES (?,?,?,?,?)"
+                    " ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,"
+                    " offset=excluded.offset,"
+                    " last_run_ts=excluded.last_run_ts,"
+                    " inode=excluded.inode",
+                    (path, mtime, offset, _t.time(), inode))
+            except Exception:
+                conn.execute(
+                    "INSERT INTO ingest_state (path, mtime, offset,"
+                    " last_run_ts) VALUES (?,?,?,?)"
+                    " ON CONFLICT(path) DO UPDATE SET mtime=excluded.mtime,"
+                    " offset=excluded.offset,"
+                    " last_run_ts=excluded.last_run_ts",
+                    (path, mtime, offset, _t.time()))
         conn.commit()
 
 
