@@ -525,7 +525,23 @@ def reverse_dns(ip):
             _rdns_slots.release()
 
     t = threading.Thread(target=_go, daemon=True)
-    t.start()
+    try:
+        t.start()
+    except Exception:
+        # Council review 2026-12-27 (ROB-R5): start() can raise
+        # (RuntimeError under thread/resource exhaustion -- exactly
+        # the pile-up this semaphore exists for). The slot was
+        # released only inside _go, so a failed start leaked it
+        # forever and the exception propagated to the dashboard
+        # caller; four such failures disabled reverse DNS for the
+        # process. Release, negative-cache, and report "no name".
+        _rdns_slots.release()
+        try:
+            dbm.set_meta(ck, json.dumps(
+                {"ts": time.time(), "name": "", "neg": True}))
+        except Exception:
+            pass
+        return ""
     t.join(3.0)
     name = (box.get("name") or "").rstrip(".")
     # Definitive only when the lookup actually completed with an

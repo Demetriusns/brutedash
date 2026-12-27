@@ -441,24 +441,43 @@ def _env_fingerprint() -> tuple:
         if name.startswith(ENV_PREFIX)))
 
 
+def _stat_key(path: Path):
+    """Identity of the file's current contents for cache purposes.
+
+    Council review 2026-12-27 (ROB-7): mtime alone is not enough -- a
+    replacement that preserves timestamps (cp -p, robocopy /COPYALL,
+    archive extraction, editor restore) was served stale forever,
+    including auth.owner_password. Same fix class as the XML ingest
+    key (ROB-6): mtime + size + inode, plus ctime (which a
+    timestamp-preserving copy cannot also preserve on POSIX, and
+    which changes on Windows when the file is replaced).
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size,
+            getattr(st, "st_ino", None), getattr(st, "st_ctime_ns", None))
+
+
 def load_cached(path: Path | None = None) -> dict:
     """load() with a stat-based cache so hot paths don't re-read the file.
 
-    A hit requires BOTH the file's mtime and the BRUTEDASH_* env
-    fingerprint to be unchanged (see _env_fingerprint).
+    A hit requires BOTH the file's stat key (see _stat_key) and the
+    BRUTEDASH_* env fingerprint to be unchanged (see _env_fingerprint).
     """
     path = path or config_path()
     key = str(path)
-    try:
-        mtime = path.stat().st_mtime
-    except OSError:
-        mtime = None
+    stat_key = _stat_key(path)
     fingerprint = _env_fingerprint()
     cached = _CACHE.get(key)
-    if cached is not None and cached[1] == mtime and cached[2] == fingerprint:
+    if cached is not None and cached[1] == stat_key and cached[2] == fingerprint:
         return cached[0]
     cfg = load(path)
-    _CACHE[key] = (cfg, mtime, fingerprint)
+    # Re-stat AFTER load(): load() self-heals a loose config file to
+    # 0600, which changes ctime -- storing the pre-load key would
+    # make the cache miss forever on exactly the files it healed.
+    _CACHE[key] = (cfg, _stat_key(path), fingerprint)
     return cfg
 
 
