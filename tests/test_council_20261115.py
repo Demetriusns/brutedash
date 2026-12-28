@@ -124,8 +124,11 @@ class TestN1PassCeiling(ScratchDbTestCase):
                                  event_ids=("4625",))
         # Page-granular ceiling: 3 pages of 5, then the peek stops it.
         self.assertEqual(len(first), 15)
+        # Next pass resumes from the stamped (ts, id) cursor (ROB-R1):
+        # the boundary row itself is not re-fetched.
         rest = ingm._new_events(first[-1]["ts"], source="eventlog",
-                                event_ids=("4625",))
+                                event_ids=("4625",),
+                                since_id=first[-1]["id"])
         self.assertEqual(len(rest), 5)
         self.assertEqual(first[-1]["ts"] + 50, rest[-1]["ts"])
 
@@ -137,8 +140,9 @@ class TestN1PassCeiling(ScratchDbTestCase):
         got = ingm._new_events(base - 1, source="eventlog",
                                event_ids=("4625",))
         # The ceiling lands inside the ts=base+1000 group; the pass
-        # must consume the whole group, or the watermark (ts-only)
-        # would skip the rest of it forever.
+        # must consume the whole group, so the stamped (ts, id)
+        # cursor lands on a group boundary (ROB-R1 keeps this
+        # group-completion behaviour).
         self.assertEqual(len(got), 20)
 
 

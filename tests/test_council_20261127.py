@@ -139,25 +139,28 @@ class L2CeilingEscapeTests(ScratchDbTestCase):
         first = ingm._new_events(0)
         self.assertEqual(len(first), 22000)
         self.assertTrue(all(r["ts"] == base for r in first))
-        rest = ingm._new_events(base)
+        # Next pass resumes from the stamped (ts, id) cursor (ROB-R1).
+        rest = ingm._new_events(base, since_id=first[-1]["id"])
         self.assertEqual(len(rest), 10005)
         self.assertEqual([r["ts"] for r in rest[-5:]], [base + 20] * 5)
 
     def test_single_giant_group_does_not_wedge(self):
         # One same-ts group larger than the hard cap: the pass
-        # processes the hard-cap chunk and the watermark advances past
-        # the group (its tail is skipped, documented) instead of
-        # returning nothing forever.
+        # processes the hard-cap chunk instead of returning nothing
+        # forever. Under the old ts-only watermark the group's tail
+        # was then skipped for good; since ROB-R1 the (ts, id) cursor
+        # resumes mid-group, so the next pass drains the tail and
+        # then reaches the newer rows -- nothing is skipped.
         base = 1_700_000_000.0
         rows = [_host_row(base)] * 30000 + [_host_row(base + 10)] * 5
         dbm.insert_host_events(rows)
         first = ingm._new_events(0)
         self.assertEqual(len(first), ingm._MAX_EVENTS_HARD)
         self.assertTrue(all(r["ts"] == base for r in first))
-        # The rule would stamp the watermark to max(ts) = base; the
-        # newer rows must still be reachable after that.
-        rest = ingm._new_events(base)
-        self.assertEqual([r["ts"] for r in rest], [base + 10] * 5)
+        rest = ingm._new_events(base, since_id=first[-1]["id"])
+        tail = 30000 - ingm._MAX_EVENTS_HARD
+        self.assertEqual([r["ts"] for r in rest],
+                         [base] * tail + [base + 10] * 5)
 
 
 # --- L3: scanner single-line materialisation ---------------------------------

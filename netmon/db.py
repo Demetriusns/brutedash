@@ -2919,7 +2919,7 @@ def insert_host_events(rows):
 
 
 def host_events_since(ts, limit=200, offset=0, ascending=False,
-                      source=None, event_ids=()):
+                      source=None, event_ids=(), since_id=None):
     # Default stays newest-first: the dashboard's recent-events view
     # relies on it. ascending=True (ingest rules, R2) pages oldest-first
     # with a stable ts/id order and an offset, so a backlog can be
@@ -2931,9 +2931,21 @@ def host_events_since(ts, limit=200, offset=0, ascending=False,
     # caller that only wants a few event kinds never materialises the
     # rows it would only discard in Python (the R2 paging fix fetched
     # EVERY host event since the watermark into one list per rule).
+    # Council review 2026-12-28 (robustness R1): since_id turns the
+    # ts-only predicate into a composite (ts, id) cursor -- rows stored
+    # later whose ts EQUALS the caller's watermark ts are returned when
+    # their id is past the cursor, instead of being excluded forever by
+    # `ts > ?`. id is the rowid (INTEGER PRIMARY KEY): every later
+    # insert carries a higher id than any row already stored, so a
+    # not-yet-seen row at the watermark ts always has id > since_id.
+    # since_id=None keeps the ts-only predicate for existing callers.
     order = "ts ASC, id ASC" if ascending else "ts DESC"
-    where = "WHERE ts > ?"
-    params = [ts]
+    if since_id is None:
+        where = "WHERE ts > ?"
+        params = [ts]
+    else:
+        where = "WHERE (ts > ? OR (ts = ? AND id > ?))"
+        params = [ts, ts, since_id]
     if source:
         where += " AND source = ?"
         params.append(source)

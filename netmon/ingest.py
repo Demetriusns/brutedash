@@ -498,18 +498,22 @@ _MAX_EVENTS_PER_PASS = 20000
 # below used to page without any bound -- a group of arbitrary size
 # sharing one timestamp escaped the ceiling entirely. One extra page
 # past the ceiling is the most a pass will complete; past that, the
-# trailing partial group is dropped so the watermark (ts-only, stamped
-# to the newest event actually processed) still only advances to a
+# trailing partial group is dropped so the watermark (a (ts, id)
+# cursor since ROB-R1, stamped to the newest event actually
+# processed) still only advances to a
 # fully-processed ts and the remainder is picked up next pass. The
 # single pathological exception is a group larger than the hard cap
 # on its own: dropping it would empty the pass and wedge the watermark
-# forever, so that chunk is processed as-is and the tail of that one
-# group is skipped instead -- the monitor keeps moving, and the skip
-# is confined to one pathological group.
+# forever, so that chunk is processed as-is. Under the old ts-only
+# watermark the tail of that one group was then skipped forever;
+# since ROB-R1 (2026-12-28) the (ts, id) cursor resumes mid-group,
+# so the tail is carried to the next pass like any other remainder
+# -- nothing is skipped, the monitor just needs extra passes to
+# drain one pathological group.
 _MAX_EVENTS_HARD = _MAX_EVENTS_PER_PASS + _NEW_EVENTS_PAGE
 
 
-def _new_events(since_ts, source=None, event_ids=()):
+def _new_events(since_ts, source=None, event_ids=(), since_id=0):
     # Robustness R2 (2026-11-08 council review): this used to fetch the
     # NEWEST 5,000 rows once (host_events_since ordered ts DESC), so the
     # oldest events of any larger backlog were never evaluated -- and
@@ -524,16 +528,26 @@ def _new_events(since_ts, source=None, event_ids=()):
     # filter now runs in SQL (host_events_since), not in Python after
     # the fetch, and a pass stops at _MAX_EVENTS_PER_PASS rows. The
     # ceiling never strands a row: pages are oldest-first and the
-    # watermark is ts-only, so when the ceiling lands mid-way through
-    # a same-ts group the pass keeps paging until that group ends --
-    # otherwise the unprocessed remainder of the group would share
-    # the watermark ts and be skipped forever.
+    # watermark advances only to a fully-processed ts, so when the
+    # ceiling lands mid-way through a same-ts group the pass keeps
+    # paging until that group ends -- otherwise the unprocessed
+    # remainder of the group would share the watermark ts and (under
+    # the old ts-only watermark) be skipped forever.
+    # Council review 2026-12-28 (robustness R1): the watermark is now
+    # a (ts, id) cursor. since_id is threaded into the SQL predicate,
+    # so an event stored by a LATER ingest pass whose ts equals the
+    # watermark ts is still picked up (its rowid is higher than any
+    # row the rule already processed), while already-processed rows at
+    # that ts are not re-fetched. The same-ts group completion below
+    # is unchanged: it still bounds a pass to fully-processed groups,
+    # which keeps the stamped cursor at a group boundary.
     out = []
     offset = 0
     while True:
         rows = dbm.host_events_since(
             since_ts, limit=_NEW_EVENTS_PAGE, offset=offset,
-            ascending=True, source=source, event_ids=event_ids)
+            ascending=True, source=source, event_ids=event_ids,
+            since_id=since_id)
         for r in rows:
             try:
                 r["_detail"] = json.loads(r["detail"] or "{}")
@@ -558,17 +572,42 @@ def _new_events(since_ts, source=None, event_ids=()):
         if len(out) >= _MAX_EVENTS_PER_PASS:
             nxt = dbm.host_events_since(
                 since_ts, limit=1, offset=offset, ascending=True,
-                source=source, event_ids=event_ids)
+                source=source, event_ids=event_ids, since_id=since_id)
             if not nxt or nxt[0]["ts"] != out[-1]["ts"]:
                 return out
 
 
 def _watermark(key):
+    """(ts, id) cursor for a rule's meta key (ROB-R1, 2026-12-28).
+
+    New values are stored as "ts:id". Legacy values written by the
+    ts-only watermark are a plain float string and parse as (ts, 0):
+    on the first pass after the upgrade, rows at exactly the old
+    watermark ts are re-evaluated once (id > 0), and each rule's own
+    dedup (recent_alert_kind cooldowns, first_seen tables) suppresses
+    duplicate alerts. Unparseable values read as (0, 0) -- a full
+    re-scan, the safe direction.
+    """
     raw = dbm.get_meta(key)
+    if not raw:
+        return (0, 0)
     try:
-        return float(raw) if raw else 0
+        ts_s, sep, id_s = str(raw).partition(":")
+        return (float(ts_s), int(id_s) if sep else 0)
     except (TypeError, ValueError):
-        return 0
+        return (0, 0)
+
+
+def _stamp_watermark(key, events):
+    """Advance a rule's cursor to the newest event actually processed.
+
+    `events` is the ascending prefix returned by _new_events; the max
+    by (ts, id) is the last row of the newest fully-processed group.
+    Stamping anything less would reprocess rows next pass; stamping
+    anything more (e.g. wall-clock now) would skip late rows forever.
+    """
+    newest = max(events, key=lambda e: (e["ts"], e["id"]))
+    dbm.set_meta(key, f"{newest['ts']}:{newest['id']}")
 
 
 def check_failed_logons():
@@ -579,8 +618,9 @@ def check_failed_logons():
     24h and links them (matched_alert), so the host story and the
     network story meet in one place.
     """
-    since = _watermark("ingest_correlate_4625_ts")
-    events = _new_events(since, source="eventlog", event_ids=(ID_FAILED_LOGON,))
+    since, since_id = _watermark("ingest_correlate_4625_ts")
+    events = _new_events(since, source="eventlog",
+                         event_ids=(ID_FAILED_LOGON,), since_id=since_id)
     if not events:
         return 0
     now = time.time()
@@ -650,16 +690,18 @@ def check_failed_logons():
         fired += 1
     # R2: advance only to the newest event actually processed, never
     # to wall-clock `now` -- events stored with an older ts after this
-    # pass must be seen next pass, not skipped.
-    dbm.set_meta("ingest_correlate_4625_ts",
-                 str(max(ev["ts"] for ev in events)))
+    # pass must be seen next pass, not skipped. ROB-R1: the stamp is
+    # the (ts, id) cursor, so a late row at this same ts is still
+    # seen next pass.
+    _stamp_watermark("ingest_correlate_4625_ts", events)
     return fired
 
 
 def check_new_services():
     """7045: a never-before-seen Windows service name -> Low alert."""
-    since = _watermark("ingest_correlate_7045_ts")
-    events = _new_events(since, source="eventlog", event_ids=(ID_NEW_SERVICE,))
+    since, since_id = _watermark("ingest_correlate_7045_ts")
+    events = _new_events(since, source="eventlog",
+                         event_ids=(ID_NEW_SERVICE,), since_id=since_id)
     if not events:
         return 0
     now = time.time()
@@ -694,8 +736,7 @@ def check_new_services():
             ts=now,
         )
         fired += 1
-    dbm.set_meta("ingest_correlate_7045_ts",
-                 str(max(ev["ts"] for ev in events)))
+    _stamp_watermark("ingest_correlate_7045_ts", events)
     return fired
 
 
@@ -728,10 +769,11 @@ def check_usb_devices():
     Non-storage USB devices (keyboards, mice) are stored but only
     storage devices alert -- quiet is a feature.
     """
-    since = _watermark("ingest_correlate_usb_ts")
+    since, since_id = _watermark("ingest_correlate_usb_ts")
     events = _new_events(
         since, source="eventlog",
-        event_ids=(ID_USB_NEW_DEVICE,) + ID_USB_ARRIVAL)
+        event_ids=(ID_USB_NEW_DEVICE,) + ID_USB_ARRIVAL,
+        since_id=since_id)
     if not events:
         return 0
     now = time.time()
@@ -768,8 +810,7 @@ def check_usb_devices():
             ts=now,
         )
         fired += 1
-    dbm.set_meta("ingest_correlate_usb_ts",
-                 str(max(ev["ts"] for ev in events)))
+    _stamp_watermark("ingest_correlate_usb_ts", events)
     return fired
 
 
@@ -783,10 +824,11 @@ def check_defender():
     both in the same case. 5007 with real-time protection turned off ->
     High alert on its own (that is genuinely risky).
     """
-    since = _watermark("ingest_correlate_defender_ts")
+    since, since_id = _watermark("ingest_correlate_defender_ts")
     events = _new_events(
         since, source="eventlog",
-        event_ids=ID_DEFENDER_HIT + (ID_DEFENDER_CONFIG,))
+        event_ids=ID_DEFENDER_HIT + (ID_DEFENDER_CONFIG,),
+        since_id=since_id)
     if not events:
         return 0
     now = time.time()
@@ -906,8 +948,7 @@ def check_defender():
             ts=now,
         )
         fired += 1
-    dbm.set_meta("ingest_correlate_defender_ts",
-                 str(max(ev["ts"] for ev in events)))
+    _stamp_watermark("ingest_correlate_defender_ts", events)
     return fired
 
 

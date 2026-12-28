@@ -39,7 +39,7 @@ class TestBacklogNotSkipped(ScratchDbTestCase):
         dbm.insert_host_events(rows)
         self.assertEqual(ingm.check_failed_logons(), 1)
         # Watermark = newest event actually processed, not wall-clock.
-        wm = float(dbm.get_meta("ingest_correlate_4625_ts"))
+        wm = ingm._watermark("ingest_correlate_4625_ts")[0]
         self.assertEqual(wm, base + 1000 + 5999)
         self.assertLess(wm, time.time() - 50000)
 
@@ -52,7 +52,7 @@ class TestBacklogNotSkipped(ScratchDbTestCase):
         rows += [_logon(base + 1000 + i, "-") for i in range(6000)]
         dbm.insert_host_events(rows)
         self.assertEqual(ingm.check_new_services(), 1)
-        wm = float(dbm.get_meta("ingest_correlate_7045_ts"))
+        wm = ingm._watermark("ingest_correlate_7045_ts")[0]
         self.assertEqual(wm, base)
 
     def test_event_older_than_wall_clock_now_is_not_skipped(self):
@@ -71,7 +71,7 @@ class TestBacklogNotSkipped(ScratchDbTestCase):
         base = time.time() - 50000
         dbm.insert_host_events([_logon(base, "-")])  # below threshold
         self.assertEqual(ingm.check_failed_logons(), 0)
-        wm = float(dbm.get_meta("ingest_correlate_4625_ts"))
+        wm = ingm._watermark("ingest_correlate_4625_ts")[0]
         self.assertEqual(wm, base)
 
 
