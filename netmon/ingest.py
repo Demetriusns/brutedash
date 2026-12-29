@@ -413,15 +413,83 @@ def stream_security_xml(path, since_ts=0, emit=None, batch_size=1000):
     the pcap path adopted 2026-11-01; a garbage file with no complete
     Event emits nothing and returns (0, 1).
     """
+    count, skipped, _failed = _stream_security_xml_report(
+        path, since_ts, emit, batch_size)
+    return count, skipped
+
+
+def _stream_security_xml_report(path, since_ts=0, emit=None,
+                                batch_size=1000):
+    """stream_security_xml plus a file-level failure flag (ROB-R3).
+
+    Returns (count, skipped, failed): failed is True only when the
+    streaming core raised ET.ParseError/OSError -- a transient sharing
+    violation or a mid-stream corruption, where batches already emitted
+    stay emitted but the file was NOT fully read. The entity-declaration
+    rejection returns failed=False: that rejection is permanent and
+    security-motivated, not a transient failure worth retrying. Ordinary
+    per-event skips never set failed. run_ingest uses the flag to avoid
+    stamping a failed file "done" (its ROB-6 skip key would then match
+    forever and the file's remaining events would be lost).
+    """
     if _declares_entities(path):
-        return 0, 1
+        return 0, 1, False
     state = {"count": 0, "skipped": 0}
     try:
         _stream_security_xml(path, since_ts, emit or (lambda batch: None),
                              max(1, batch_size), state)
     except (ET.ParseError, OSError):
-        return state["count"], state["skipped"] + 1
-    return state["count"], state["skipped"]
+        return state["count"], state["skipped"] + 1, True
+    return state["count"], state["skipped"], False
+
+
+# --- ROB-R3 failure backoff -------------------------------------------------
+# A failed XML parse is retried on the next pass (no ingest_state stamp),
+# but a permanently corrupt export must not be re-parsed at full cost
+# forever (council ADAPT, 2026-12-29): after XML_FAIL_BACKOFF_AFTER
+# consecutive failures for the same path, retries wait at least
+# XML_FAIL_BACKOFF_SECONDS between attempts. The count lives in meta
+# (keyed by path) and clears on the first successful parse.
+
+XML_FAIL_BACKOFF_AFTER = 3
+XML_FAIL_BACKOFF_SECONDS = 3600
+
+
+def _xml_fail_key(path):
+    return "ingest_xml_fail:" + path
+
+
+def _xml_fail_state(path):
+    """(consecutive_failures, last_failure_ts) for a path, (0, 0) if none."""
+    try:
+        raw = dbm.get_meta(_xml_fail_key(path))
+        count, _, ts = (raw or "").partition(":")
+        return int(count), float(ts)
+    except Exception:
+        return 0, 0
+
+
+def _xml_fail_record(path):
+    count, _ts = _xml_fail_state(path)
+    try:
+        dbm.set_meta(_xml_fail_key(path), f"{count + 1}:{time.time()}")
+    except Exception:
+        pass
+    return count + 1
+
+
+def _xml_fail_clear(path):
+    if _xml_fail_state(path)[0]:
+        try:
+            dbm.set_meta(_xml_fail_key(path), "0:0")
+        except Exception:
+            pass
+
+
+def _xml_fail_backed_off(path):
+    count, last_ts = _xml_fail_state(path)
+    return (count >= XML_FAIL_BACKOFF_AFTER
+            and (time.time() - last_ts) < XML_FAIL_BACKOFF_SECONDS)
 
 
 def parse_security_xml(path, since_ts=0):
@@ -1050,16 +1118,45 @@ def run_ingest():
                                  or ino is None
                                  or state.get("inode") == ino)):
                         continue  # unchanged export
+                    if _xml_fail_backed_off(path):
+                        # ROB-R3 backoff: this export has failed
+                        # repeatedly and the backoff window has not
+                        # elapsed -- do not spend another parse on it
+                        # this pass, and do not stamp it done either.
+                        summary["files_skipped"] += 1
+                        continue
                     # Robustness M5: stream the export into the DB in
                     # bounded batches -- a 50 MB export never becomes a
                     # DOM plus a full event list in this process.
-                    n_events, skipped = stream_security_xml(
-                        path,
-                        since_ts=_xml_max_ts(os.path.basename(path)),
-                        emit=dbm.insert_host_events)
+                    n_events, skipped, xml_failed = \
+                        _stream_security_xml_report(
+                            path,
+                            since_ts=_xml_max_ts(os.path.basename(path)),
+                            emit=dbm.insert_host_events)
                     summary["events"] += n_events
                     events = []
                     new_offset = 0
+                    if xml_failed:
+                        # ROB-R3: a file-level parse/open failure must
+                        # NOT be stamped done -- the ROB-6 skip key
+                        # would match forever and a transient Windows
+                        # sharing violation would lose the file's
+                        # remaining events permanently. Batches already
+                        # emitted stay emitted; the retry is safe
+                        # because since_ts=_xml_max_ts keeps it
+                        # incremental. Record the failure for the
+                        # backoff above and move to the next file.
+                        _xml_fail_record(path)
+                        summary["skipped"] += skipped
+                        summary["files_skipped"] += 1
+                        try:
+                            print(f"netmon ingest: XML parse failed, "
+                                  f"will retry {path}",
+                                  file=sys.stderr)
+                        except Exception:
+                            pass
+                        continue
+                    _xml_fail_clear(path)
                 else:  # .log / .txt: append-style firewall logs
                     offset = state.get("offset") or 0
                     if os.path.getsize(path) < offset:
