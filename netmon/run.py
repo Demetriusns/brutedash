@@ -288,6 +288,33 @@ def _cleartext_warning(host):
             f"reach the dashboard through a private tunnel instead.")
 
 
+def _stop_watchdogs(state, fallback=None):
+    """Stop the watchdog actually in service at shutdown (ROB-R7).
+
+    The monitor loop supervises the watchdog: on a thread death
+    pipeline.ensure_watchdog stores a FRESH Watchdog in
+    state["thread"] (see _start_watchdog in main). main's finally used
+    to call stop() only on the original object, so a restarted
+    watchdog was never stopped -- it kept pinging and writing
+    status/outage rows while the process shut down. Stop the current
+    watchdog, plus the fallback original when it is a different object
+    (stop() is an idempotent Event.set, so this is harmless). Never
+    raises: a failing stop() is logged to stderr, and the other
+    watchdog is still stopped -- shutdown must not fail over a pinger.
+    """
+    targets = []
+    current = (state or {}).get("thread")
+    if current is not None:
+        targets.append(current)
+    if fallback is not None and fallback is not current:
+        targets.append(fallback)
+    for watchdog in targets:
+        try:
+            watchdog.stop()
+        except Exception as exc:
+            print(f"watchdog stop failed: {exc!r}", file=sys.stderr)
+
+
 def main():
     # Product config: first run creates ~/.config/brutedash/config.yaml
     # with commented defaults. CLI flags > env vars > config file.
@@ -541,7 +568,10 @@ def main():
         heartbeat.stop()
         pipelinem.clear_loop_pid()  # clean shutdown: not a loop-down event
         stop_event.set()
-        watchdog.stop()
+        # ROB-R7: stop the watchdog in service now (watchdog_state's
+        # current thread, which a restart may have replaced), not only
+        # the original object created above.
+        _stop_watchdogs(watchdog_state, watchdog)
 
 
 if __name__ == "__main__":
