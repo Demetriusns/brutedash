@@ -2939,7 +2939,12 @@ def host_events_since(ts, limit=200, offset=0, ascending=False,
     # insert carries a higher id than any row already stored, so a
     # not-yet-seen row at the watermark ts always has id > since_id.
     # since_id=None keeps the ts-only predicate for existing callers.
-    order = "ts ASC, id ASC" if ascending else "ts DESC"
+    # Council review 2026-12-27 (robustness R8): the descending order
+    # carries the same id tiebreaker as ascending ("ts DESC, id DESC"),
+    # so equal-ts rows have a deterministic order -- the exact reverse
+    # of the ascending (ts, id) order -- and LIMIT/OFFSET paging over a
+    # same-ts group can neither repeat nor skip a row.
+    order = "ts ASC, id ASC" if ascending else "ts DESC, id DESC"
     if since_id is None:
         where = "WHERE ts > ?"
         params = [ts]
