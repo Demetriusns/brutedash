@@ -43,6 +43,8 @@ except ImportError:
     HAVE_DHCP = False
 
 FLUSH_INTERVAL = 15      # seconds between DB flushes
+FINAL_FLUSH_GRACE = 30   # extra seconds run_live waits for the final
+                         # flush before logging its abandonment (ROB-R6)
 SCAN_WINDOW = 120        # seconds of SYN history kept per source
 SCAN_PORT_THRESHOLD = 20  # distinct ports in window -> port scan alert
 SCAN_COOLDOWN = 3600     # don't re-alert the same scanner for an hour
@@ -655,6 +657,35 @@ def _flush_loop(agg, stop_event):
         _log(f"final flush failed: {exc!r}")
 
 
+def _stop_flusher(flusher, flush_stop):
+    """Stop the flusher thread and account for its final flush.
+
+    Council review 2026-12-27 (robustness ROB-R6): run_live's finally
+    used to set flush_stop and join with a fixed timeout, then return
+    regardless -- a final flush still running past the timeout was
+    killed silently when the process exited (the flusher is a daemon
+    thread), losing the buffered capture data with no log line. Now:
+    join with the existing budget; if the thread is still alive, log
+    that fact and grant one bounded grace join; if it is STILL alive,
+    log the abandonment under the distinct `flush_abandoned:` tag so
+    operators can grep for it, and return False. Shutdown is never
+    blocked indefinitely. Returns True iff the flusher finished.
+    """
+    flush_stop.set()
+    flusher.join(timeout=FLUSH_INTERVAL + 5)
+    if not flusher.is_alive():
+        return True
+    _log(f"final flush still running after {FLUSH_INTERVAL + 5}s; "
+         f"waiting up to {FINAL_FLUSH_GRACE}s more")
+    flusher.join(timeout=FINAL_FLUSH_GRACE)
+    if not flusher.is_alive():
+        return True
+    _log("flush_abandoned: final flush did not finish within "
+         f"{FLUSH_INTERVAL + 5 + FINAL_FLUSH_GRACE}s; buffered capture "
+         "data may be lost")
+    return False
+
+
 def run_live(interface=None, stop_event=None):
     """Sniff live traffic until stop_event is set. Needs root."""
     if not HAVE_SCAPY:
@@ -734,8 +765,10 @@ def run_live(interface=None, stop_event=None):
         # caller's shared event. At real shutdown the caller sets the
         # shared event, the sniff loop above exits within
         # SNIFF_TIMEOUT, and this finally still runs the final flush.
-        flush_stop.set()
-        flusher.join(timeout=FLUSH_INTERVAL + 5)
+        # _stop_flusher (ROB-R6) owns the join: a final flush that
+        # outlives the join budget is waited on once more and, failing
+        # that, logged as abandoned -- never silently dropped.
+        _stop_flusher(flusher, flush_stop)
     return agg
 
 
