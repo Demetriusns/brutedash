@@ -73,18 +73,30 @@ def _log(msg):
         pass
 
 
+def _primary_ipv4():
+    """This machine's primary IPv4: the source address the OS picks
+    for the default route (a UDP connect sends no traffic; it only
+    asks the routing table). Returns None when no route exists or
+    the probe fails -- callers must treat that as "unknown", never
+    as an error."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))  # no traffic; just picks the route
+            return s.getsockname()[0]
+    except Exception:
+        return None
+
+
 def get_local_ips():
     """IP addresses belonging to this machine (used for direction)."""
     ips = {"127.0.0.1", "::1"}
-    try:
-        # Council review 2026-12-20 (robustness L2): the socket used to
-        # leak when connect()/getsockname() raised -- close() sat after
-        # them in the try. The context manager closes on every path.
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("8.8.8.8", 80))  # no traffic; just picks the route
-            ips.add(s.getsockname()[0])
-    except Exception:
-        pass
+    # Council review 2026-12-20 (robustness L2): the socket used to
+    # leak when connect()/getsockname() raised -- close() sat after
+    # them in the try. The context manager closes on every path
+    # (the probe now lives in _primary_ipv4()).
+    primary = _primary_ipv4()
+    if primary:
+        ips.add(primary)
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None):
             ip = info[4][0]
@@ -144,7 +156,34 @@ def lan_subnet():
             candidates.append(addr)
     if not candidates:
         return None
-    return ipaddress.ip_network(f"{min(candidates)}/24", strict=False)
+    # Council review 2027-01-02 (robustness ROB-R4): the 2026-12-22
+    # pick above still loses to a VPN whose tunnel address is itself
+    # RFC1918 and numerically smaller than the LAN (OpenVPN's
+    # 10.8.0.2 beats 192.168.1.50) -- address ordering carries no
+    # routing information. Prefer the primary address: the source
+    # the OS itself chose for the default route is the strongest
+    # stdlib-only signal of which interface is the real LAN. When
+    # that pick disagrees with the smallest candidate, log it, so a
+    # mispick is observable instead of silent. Honest limit: under
+    # a full-tunnel VPN that owns the default route, the primary
+    # IS the tunnel address and stdlib sockets cannot tell it apart
+    # from a LAN -- NETMON_LAN_SUBNET is the escape hatch there.
+    pick = min(candidates)
+    primary = _primary_ipv4()
+    if primary:
+        try:
+            primary_addr = ipaddress.ip_address(primary)
+        except ValueError:
+            primary_addr = None
+        if primary_addr is not None and primary_addr in candidates:
+            if primary_addr != pick and len(candidates) > 1:
+                _log(f"lan_subnet: primary-route address {primary_addr} "
+                     f"wins over smallest candidate {pick} "
+                     f"(candidates: "
+                     f"{', '.join(str(c) for c in sorted(candidates))}); "
+                     f"set NETMON_LAN_SUBNET to override")
+            pick = primary_addr
+    return ipaddress.ip_network(f"{pick}/24", strict=False)
 
 
 class ScanTracker:
